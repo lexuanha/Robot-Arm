@@ -27,9 +27,7 @@ constexpr uint32_t MAX_DIAGNOSTIC_JOG_STEPS = 500;
 constexpr uint32_t DIAGNOSTIC_START_HALF_PERIOD_US = 1500;
 constexpr uint32_t DIAGNOSTIC_CRUISE_HALF_PERIOD_US = 800;
 constexpr uint32_t X_HOME_MAX_SEEK_STEPS = 4000;
-constexpr uint32_t X_MAX_POSITION_FROM_HOME_STEPS = 4000;
 constexpr uint32_t Y_HOME_MAX_SEEK_STEPS = 3200;
-constexpr uint32_t Y_MAX_POSITION_FROM_HOME_STEPS = 3200;
 constexpr uint8_t Z_HOME_DIR_LEVEL = HIGH;
 constexpr float Z_MIN_POSITION_DEGREES = 0.0f;
 constexpr float Z_MAX_POSITION_DEGREES = 180.0f;
@@ -48,9 +46,12 @@ constexpr float GRIPPER_SERVO_MIN_DEGREES = 5.0f;
 constexpr float GRIPPER_SERVO_MAX_DEGREES = 100.0f;
 constexpr float GRIPPER_SERVO_MOVE_STEP_DEGREES = 6.0f;
 constexpr uint32_t GRIPPER_SERVO_MOVE_STEP_INTERVAL_MS = 20;
-// Linkage dimensions and home angles are measured from the side-view sketch.
-constexpr float ARM_X_LINK_LENGTH_MM = 150.0f;
-constexpr float ARM_Y_LINK_LENGTH_MM = 150.0f;
+// Planar linkage: AD=BC=X link, AB=CD=short side, and DE=Y output link.
+// In the side view AD=(sin X, cos X); AB points as (-sin Y, -cos Y), and
+// DE points opposite AB.
+constexpr float ARM_X_LINK_LENGTH_MM = 137.0f;
+constexpr float ARM_Y_LINK_LENGTH_MM = 137.0f; // DE is parallel and opposite to AB.
+constexpr float ARM_PARALLELOGRAM_SHORT_SIDE_MM = 36.0f;
 constexpr float ARM_X_HOME_ANGLE_FROM_VERTICAL_DEGREES = -60.0f;
 constexpr float ARM_Y_HOME_ANGLE_FROM_VERTICAL_DEGREES = 75.0f;
 // Calibrated from HOME to vertical: 1800 pulses / 40 pulses per degree = 45 degrees.
@@ -63,11 +64,12 @@ constexpr uint32_t HOME_CRUISE_HALF_PERIOD_US = 500;
 constexpr uint32_t HOME_ACCEL_RAMP_STEPS = 160;
 constexpr uint32_t HOME_INPUT_TIMEOUT_MS = 250;
 
-constexpr float ARM_END_EFFECTOR_OFFSET_MM = 50.0f;
-constexpr float ARM_PLANAR_HEIGHT_MIN_MM = -140.0f;
-constexpr float ARM_PLANAR_HEIGHT_MAX_MM = 150.0f;
-constexpr float ARM_SHANKS_MIN_ANGLE_COS = 0.82f;
-constexpr float ARM_SHANKS_MAX_ANGLE_COS = -0.774944489f;
+constexpr float ARM_END_EFFECTOR_OFFSET_MM = 42.0f;
+constexpr float ARM_PIVOT_HEIGHT_FROM_FLOOR_MM = 110.0f;
+constexpr float ARM_MIN_REACH_BELOW_AXIS_MM = 110.0f;
+// Interior angle between X/Y links is constrained to 35..145 degrees.
+constexpr float ARM_SHANKS_MIN_ANGLE_COS = 0.819152044f;  // cos(35 deg)
+constexpr float ARM_SHANKS_MAX_ANGLE_COS = -0.819152044f; // cos(145 deg)
 constexpr float ARM_JOINT_STEPS_PER_DEGREE =
     (200.0f * 16.0f * 90.0f) / (20.0f * 360.0f);
 constexpr uint32_t CARTESIAN_START_HALF_PERIOD_US = 1000;

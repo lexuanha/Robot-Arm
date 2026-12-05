@@ -43,14 +43,19 @@
     svg { display: block; width: 100%; touch-action: none; background: #111923; border-radius: 6px; }
     .grid { stroke: #253141; stroke-width: 1; }
     .axis { stroke: #77869a; stroke-width: 1.5; }
+    .floor { stroke: #ff9a64; stroke-width: 2; }
+    .negative-reach-limit { stroke: #ffd166; stroke-width: 2; stroke-dasharray: 6 5; }
+    .anchor { fill: #10161f; stroke: #b8ff45; stroke-width: 4; }
+    .moving-pivot { fill: #ff5964; stroke: #ffd2d4; stroke-width: 2; }
     .limit { fill: none; stroke: #60718a; stroke-dasharray: 6 6; stroke-width: 1.5; }
+    .reachable-area { fill: #55d98b; fill-opacity: .24; }
     .link { stroke: #59b8ff; stroke-width: 10; stroke-linecap: round; }
     .preview-link { stroke: #f2c14e; stroke-width: 7; stroke-linecap: round; stroke-dasharray: 8 6; opacity: .9; }
     .joint { fill: #10161f; stroke: #cfe7ff; stroke-width: 4; }
     .preview-joint { fill: #10161f; stroke: #f2c14e; stroke-width: 3; }
     .tip { fill: #59b8ff; }
     .target { fill: #f2c14e; stroke: #fff1bd; stroke-width: 2; cursor: grab; }
-    .target.invalid { fill: #ff5964; stroke: #ffd2d4; }
+    .target.invalid { fill: #d18bff; stroke: #f0d9ff; }
     .label { fill: #aeb9c8; font-size: 12px; }
     .empty-state { fill: #e7edf5; font-size: 15px; text-anchor: middle; }
 
@@ -85,6 +90,15 @@
     }
 
     .small { font-size: 12px; line-height: 1.45; }
+    .reachable-swatch {
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      margin-right: 6px;
+      vertical-align: -2px;
+      border: 1px solid #55d98b;
+      background: rgb(85 217 139 / 24%);
+    }
     @media (max-width: 900px) {
       body { padding: 10px; }
       .layout { grid-template-columns: 1fr; }
@@ -108,10 +122,13 @@
 
   <main class="layout">
     <section class="panel">
-      <svg id="plane" viewBox="0 0 800 620" role="img"
+      <svg id="plane" viewBox="0 0 800 760" role="img"
            aria-label="Mặt phẳng chuyển động hai khớp">
       </svg>
-      <p class="small">Trục ngang R (mm) tính từ trục cố định A đến tâm đầu gắp; H (mm) là độ cao. Hai khâu X/Y dài 150 mm; offset đầu gắp 50 mm theo phương ngang. Hình bình hành giữ đầu gắp song song sàn; Z quay đế được giữ nguyên.</p>
+      <p class="small"><span class="reachable-swatch"></span>Vùng xanh: vị trí tới được từ HOME, thỏa giới hạn góc 35°–145° và không để các khâu cơ cấu xuyên sàn. Đầu gắp được phép chạm sàn.</p>
+      <p class="small">Tâm trục A cao 110 mm so với sàn; đường cam là mặt sàn (H = -110 mm). Mô hình kiểm tra theo đường tâm các khâu; góc 35°–145° là giới hạn tránh va chạm khung.</p>
+      <p class="small">Khi H &lt; 0, R tối thiểu là 110 mm; đường vàng đứt biểu thị giới hạn này.</p>
+      <p class="small">A là trục cố định. R tính từ A đến tâm đầu gắp; H tính từ tâm trục A theo phương đứng. AD/BC = 137 mm, AB/CD = 36 mm, khâu ra DE = 137 mm; offset đầu gắp 42 mm. X điều khiển AD, Y điều khiển AB và hình bình hành truyền hướng sang DE. Góc giữa AD và AB giới hạn 35°–145°; vòng nét đứt là biên tầm với đầu gắp (tâm lệch A theo offset), không phải trục quay. Z quay đế được giữ nguyên.</p>
     </section>
 
     <section class="panel">
@@ -121,7 +138,7 @@
         <div class="metric"><small>Servo gắp</small><strong id="gripperState">Chưa đặt góc</strong></div>
         <div class="metric"><small>Vị trí hiện tại</small><strong id="currentPose">—</strong></div>
         <div class="metric"><small>Mục tiêu R / H</small><strong id="targetPose">—</strong></div>
-        <div class="metric"><small>Góc AD / DE đích (từ ngang)</small><strong id="targetAngles">—</strong></div>
+        <div class="metric"><small>Góc AD / AB đích (từ ngang)</small><strong id="targetAngles">—</strong></div>
       </div>
       <div class="z-control">
         <label for="zAngle">Góc Z (0° đến 180°)</label>
@@ -149,28 +166,32 @@
     "use strict";
 
     const cfg = {
-      xLink: 150,
-      yLink: 150,
-      offset: 50,
-      heightMin: -140,
-      heightMax: 150,
-      minCos: 0.82,
-      maxCos: -0.774944489,
+      pivotScreenX: 155,
+      pivotScreenY: 464,
+      pivotHeightFromFloor: 110,
+      minReachBelowAxis: 110,
+      fixedBScreenX: 213,
+      fixedBScreenY: 464,
+      xLink: 137,
+      yLink: 137,
+      parallelogramShortSide: 36,
+      offset: 42,
+      minCos: 0.819152044,
+      maxCos: -0.819152044,
       xHomeAngle: -60,
       xCalibrationOffset: 15,
       yHomeAngle: 75,
-      xMax: 4000,
-      yMax: 3200,
       stepsPerDegree: 40
     };
-    const rMin = Math.sqrt(cfg.xLink ** 2 + cfg.yLink ** 2 -
-      2 * cfg.xLink * cfg.yLink * cfg.minCos);
-    const rMax = Math.sqrt(cfg.xLink ** 2 + cfg.yLink ** 2 -
-      2 * cfg.xLink * cfg.yLink * cfg.maxCos);
+    const rMin = Math.sqrt(cfg.xLink ** 2 + cfg.yLink ** 2 +
+      -2 * cfg.xLink * cfg.yLink * cfg.minCos);
+    const rMax = Math.sqrt(cfg.xLink ** 2 + cfg.yLink ** 2 +
+      -2 * cfg.xLink * cfg.yLink * cfg.maxCos);
     const svg = document.getElementById("plane");
     const statusEl = document.getElementById("status");
     const validationEl = document.getElementById("validation");
     const logEl = document.getElementById("serialLog");
+    let reachableAreaMarkup = null;
 
     const state = {
       port: null,
@@ -200,9 +221,16 @@
       return Math.max(-1, Math.min(1, value));
     }
 
+    function isAllowedJointAnglePair(xAngle, yAngle) {
+      const interiorAngle = Math.acos(clampUnit(-Math.cos(xAngle - yAngle)));
+      return interiorAngle >= 35 * Math.PI / 180 - 1e-9 &&
+        interiorAngle <= 145 * Math.PI / 180 + 1e-9;
+    }
+
     function inverse(reach, height) {
-      if (!Number.isFinite(reach) || !Number.isFinite(height) || reach <= 0 ||
-          height < cfg.heightMin || height > cfg.heightMax) return null;
+      if (!Number.isFinite(reach) || !Number.isFinite(height) || reach <= 0)
+        return null;
+      if (height < 0 && reach < cfg.minReachBelowAxis) return null;
 
       const radial = reach - cfg.offset;
       const radius = Math.hypot(radial, height);
@@ -220,27 +248,44 @@
         Math.acos(clampUnit(xAngleCos));
       const yAngle = directionFromVertical +
         Math.acos(clampUnit(yAngleCos));
+      if (!isAllowedJointAnglePair(xAngle, yAngle)) return null;
       const xSteps = (xAngle * 180 / Math.PI - cfg.xHomeAngle -
         cfg.xCalibrationOffset) *
         cfg.stepsPerDegree;
       const ySteps = (yAngle * 180 / Math.PI - cfg.yHomeAngle) *
         cfg.stepsPerDegree;
-      if (xSteps < 0 || xSteps > cfg.xMax ||
-          ySteps < 0 || ySteps > cfg.yMax) return null;
+      if (xSteps < 0 || ySteps < 0) return null;
 
-      return { reach, height, radius, xAngle, yAngle, xSteps, ySteps };
+      const pose = { reach, height, radius, xAngle, yAngle, xSteps, ySteps };
+      return isFloorClear(pose) ? pose : null;
     }
 
     function forward(pose) {
-      const elbowR = cfg.xLink * Math.sin(pose.xAngle);
-      const elbowH = cfg.xLink * Math.cos(pose.xAngle);
-      const wristR = elbowR + cfg.yLink * Math.sin(pose.yAngle);
-      const wristH = elbowH + cfg.yLink * Math.cos(pose.yAngle);
+      const xR = cfg.xLink * Math.sin(pose.xAngle);
+      const xH = cfg.xLink * Math.cos(pose.xAngle);
+      // The short AB link points opposite DE in the parallelogram.
+      const shortR = -cfg.parallelogramShortSide * Math.sin(pose.yAngle);
+      const shortH = -cfg.parallelogramShortSide * Math.cos(pose.yAngle);
+      const cR = shortR + xR;
+      const cH = shortH + xH;
+      const wristR = xR + cfg.yLink * Math.sin(pose.yAngle);
+      const wristH = xH + cfg.yLink * Math.cos(pose.yAngle);
       return {
-        elbow: { r: elbowR, h: elbowH },
+        b: { r: shortR, h: shortH },
+        c: { r: cR, h: cH },
+        d: { r: xR, h: xH },
         wrist: { r: wristR, h: wristH },
         tip: { r: wristR + cfg.offset, h: wristH }
       };
+    }
+
+    function isFloorClear(pose) {
+      const points = forward(pose);
+      const floorHeight = -cfg.pivotHeightFromFloor;
+      return [points.b, points.c, points.d]
+        .every(point => point.h > floorHeight) &&
+        points.wrist.h >= floorHeight &&
+        points.tip.h >= floorHeight;
     }
 
     function updateCurrentJoints() {
@@ -267,7 +312,53 @@
     }
 
     function screen(r, h) {
-      return { x: 400 + r * 1.2, y: 330 - h * 1.2 };
+      return {
+        x: cfg.pivotScreenX + r * 1.2,
+        y: cfg.pivotScreenY - h * 1.2
+      };
+    }
+
+    function getReachableAreaMarkup() {
+      if (reachableAreaMarkup !== null) return reachableAreaMarkup;
+
+      const cellMm = 5;
+      const minReach = 0;
+      const maxReach = Math.ceil(
+        (800 - cfg.pivotScreenX) / (1.2 * cellMm)) * cellMm;
+      const minHeight = Math.floor(
+        (cfg.pivotScreenY - 760) / (1.2 * cellMm)) * cellMm;
+      const maxHeight = Math.ceil(
+        cfg.pivotScreenY / (1.2 * cellMm)) * cellMm;
+      const floorHeight = -cfg.pivotHeightFromFloor;
+      let markup = "";
+
+      for (let topHeight = maxHeight; topHeight > minHeight;
+           topHeight -= cellMm) {
+        if (topHeight <= floorHeight) continue;
+        let runStart = null;
+        for (let reach = minReach; reach < maxReach; reach += cellMm) {
+          const sampleHeight = Math.max(
+            topHeight - cellMm / 2, floorHeight);
+          const reachable = Boolean(inverse(
+            reach + cellMm / 2, sampleHeight));
+          if (reachable && runStart === null) {
+            runStart = reach;
+          } else if (!reachable && runStart !== null) {
+            const x = screen(runStart, 0).x;
+            const bottomHeight = Math.max(topHeight - cellMm, floorHeight);
+            markup += `<rect class="reachable-area" x="${x}" y="${screen(0, topHeight).y}" width="${(reach - runStart) * 1.2}" height="${(topHeight - bottomHeight) * 1.2}"/>`;
+            runStart = null;
+          }
+        }
+        if (runStart !== null) {
+          const x = screen(runStart, 0).x;
+          const bottomHeight = Math.max(topHeight - cellMm, floorHeight);
+          markup += `<rect class="reachable-area" x="${x}" y="${screen(0, topHeight).y}" width="${(maxReach - runStart) * 1.2}" height="${(topHeight - bottomHeight) * 1.2}"/>`;
+        }
+      }
+
+      reachableAreaMarkup = markup;
+      return reachableAreaMarkup;
     }
 
     function line(x1, y1, x2, y2, css) {
@@ -278,28 +369,35 @@
       if (!pose) return "";
       const points = forward(pose);
       const base = screen(0, 0);
-      const elbow = screen(points.elbow.r, points.elbow.h);
+      const b = screen(points.b.r, points.b.h);
+      const c = screen(points.c.r, points.c.h);
+      const d = screen(points.d.r, points.d.h);
       const wrist = screen(points.wrist.r, points.wrist.h);
       const tip = screen(points.tip.r, points.tip.h);
       const linkCss = preview ? "preview-link" : "link";
       const jointCss = preview ? "preview-joint" : "joint";
-      return line(base.x, base.y, elbow.x, elbow.y, linkCss) +
-        line(elbow.x, elbow.y, wrist.x, wrist.y, linkCss) +
+      return line(base.x, base.y, d.x, d.y, linkCss) +
+        line(base.x, base.y, b.x, b.y, linkCss) +
+        line(b.x, b.y, c.x, c.y, linkCss) +
+        line(d.x, d.y, c.x, c.y, linkCss) +
+        line(d.x, d.y, wrist.x, wrist.y, linkCss) +
         line(wrist.x, wrist.y, tip.x, tip.y, linkCss) +
-        `<circle cx="${base.x}" cy="${base.y}" r="8" class="${jointCss}"/>` +
-        `<circle cx="${elbow.x}" cy="${elbow.y}" r="8" class="${jointCss}"/>` +
+        `<circle cx="${base.x}" cy="${base.y}" r="9" class="moving-pivot"/>` +
+        `<circle cx="${b.x}" cy="${b.y}" r="9" class="anchor"/>` +
+        `<circle cx="${c.x}" cy="${c.y}" r="6" class="${jointCss}"/>` +
+        `<circle cx="${d.x}" cy="${d.y}" r="8" class="${jointCss}"/>` +
         `<circle cx="${wrist.x}" cy="${wrist.y}" r="7" class="${jointCss}"/>` +
         `<circle cx="${tip.x}" cy="${tip.y}" r="5" class="${preview ? "target" : "tip"}"/>`;
     }
 
     function render() {
-      let body = "";
+      let body = getReachableAreaMarkup();
       for (let r = 0; r <= 300; r += 25) {
         const p = screen(r, 0);
-        body += line(p.x, 0, p.x, 620, "grid");
-        body += `<text x="${p.x + 3}" y="608" class="label">${r}</text>`;
+        body += line(p.x, 0, p.x, 760, "grid");
+        body += `<text x="${p.x + 3}" y="688" class="label">${r}</text>`;
       }
-      for (let h = -100; h <= 150; h += 25) {
+      for (let h = -275; h <= 275; h += 25) {
         const p = screen(0, h);
         body += line(0, p.y, 800, p.y, "grid");
         body += `<text x="5" y="${p.y - 3}" class="label">${h}</text>`;
@@ -308,11 +406,16 @@
       const center = screen(cfg.offset, 0);
       body += `<circle cx="${center.x}" cy="${center.y}" r="${rMax * 1.2}" class="limit"/>`;
       body += `<circle cx="${center.x}" cy="${center.y}" r="${rMin * 1.2}" class="limit"/>`;
-      body += line(0, screen(0, cfg.heightMin).y, 800,
-        screen(0, cfg.heightMin).y, "axis");
-      body += line(0, screen(0, cfg.heightMax).y, 800,
-        screen(0, cfg.heightMax).y, "axis");
       body += line(0, screen(0, 0).y, 800, screen(0, 0).y, "axis");
+      const floor = screen(0, -cfg.pivotHeightFromFloor);
+      body += line(0, floor.y, 800, floor.y, "floor");
+      body += `<text x="12" y="${floor.y - 5}" class="label">Sàn (H = -110 mm)</text>`;
+      const negativeReachLimitTop = screen(cfg.minReachBelowAxis, 0);
+      const negativeReachLimitBottom = screen(
+        cfg.minReachBelowAxis, -cfg.pivotHeightFromFloor);
+      body += line(negativeReachLimitTop.x, negativeReachLimitTop.y,
+        negativeReachLimitBottom.x, negativeReachLimitBottom.y,
+        "negative-reach-limit");
       body += `<text x="12" y="22" class="label">H (mm)</text>`;
       body += `<text x="710" y="608" class="label">R (mm)</text>`;
 
@@ -331,7 +434,11 @@
       if (state.targetValid && state.target) {
         const target = inverse(state.target.r, state.target.h);
         body += drawArm(target, true);
-        const p = screen(state.target.r, state.target.h);
+        const targetPose = inverse(state.target.r, state.target.h);
+        const targetPoints = targetPose && forward(targetPose);
+        const p = targetPoints
+          ? screen(targetPoints.tip.r, targetPoints.tip.h)
+          : screen(state.target.r, state.target.h);
         body += `<circle cx="${p.x}" cy="${p.y}" r="10" class="target"/>`;
       } else if (state.target) {
         const p = screen(state.target.r, state.target.h);
@@ -356,7 +463,7 @@
         : "—";
       const target = state.target && inverse(state.target.r, state.target.h);
       document.getElementById("targetAngles").textContent = target
-        ? `AD ${(90 - target.xAngle * 180 / Math.PI).toFixed(2)}° / DE ${(90 - target.yAngle * 180 / Math.PI).toFixed(2)}°`
+        ? `AD ${(90 - target.xAngle * 180 / Math.PI).toFixed(2)}° / AB ${(90 - target.yAngle * 180 / Math.PI).toFixed(2)}°`
         : "Ngoài vùng cho phép";
       validationEl.textContent = !state.xHomed || !state.yHomed
         ? `Chưa thể hiển thị tay máy: trục ${[
@@ -366,7 +473,7 @@
         : state.targetValid
           ? state.busy ? "Đang chờ firmware hoàn tất chuyển động." :
             "Mục tiêu hợp lệ. Thả chuột để gửi một lệnh."
-          : "Mục tiêu ngoài vùng hình học hoặc giới hạn xung.";
+          : "Mục tiêu ngoài vùng hình học, sàn hoặc giới hạn xung.";
 
       document.getElementById("syncButton").disabled = !state.connected || state.busy;
       document.getElementById("homeXButton").disabled = !state.connected || state.busy;
@@ -691,7 +798,11 @@
       point.x = event.clientX;
       point.y = event.clientY;
       const transformed = point.matrixTransform(svg.getScreenCTM().inverse());
-      return { r: (transformed.x - 400) / 1.2, h: (330 - transformed.y) / 1.2 };
+      const fixedPivot = screen(0, 0);
+      return {
+        r: (transformed.x - fixedPivot.x) / 1.2,
+        h: (fixedPivot.y - transformed.y) / 1.2
+      };
     }
 
     function updateTargetFromPointer(event) {

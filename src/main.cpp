@@ -605,10 +605,31 @@ float maximumPlanarSideRadiusMm() {
 bool isAllowedPlanarPose(const PlanarPose& pose) {
   return isfinite(pose.reachMm) && isfinite(pose.heightMm) &&
          isfinite(pose.sideRadiusMm) && pose.reachMm > 0.0f &&
-         pose.heightMm >= ARM_PLANAR_HEIGHT_MIN_MM &&
-         pose.heightMm <= ARM_PLANAR_HEIGHT_MAX_MM &&
+         (pose.heightMm >= 0.0f ||
+          pose.reachMm >= ARM_MIN_REACH_BELOW_AXIS_MM) &&
          pose.sideRadiusMm >= minimumPlanarSideRadiusMm() &&
          pose.sideRadiusMm <= maximumPlanarSideRadiusMm();
+}
+
+bool isAllowedJointAnglePair(float xAngleRad, float yAngleRad) {
+  const float interiorAngleCosine = -cosf(xAngleRad - yAngleRad);
+  return interiorAngleCosine <= ARM_SHANKS_MIN_ANGLE_COS &&
+         interiorAngleCosine >= ARM_SHANKS_MAX_ANGLE_COS;
+}
+
+bool isClearOfFloor(const PlanarPose& pose) {
+  const float xHeight = ARM_X_LINK_LENGTH_MM * cosf(pose.xLinkAngleRad);
+  const float yCosine = cosf(pose.yLinkAngleRad);
+  const float bHeight = -ARM_PARALLELOGRAM_SHORT_SIDE_MM * yCosine;
+  const float cHeight = xHeight + bHeight;
+  const float wristHeight =
+      xHeight + ARM_Y_LINK_LENGTH_MM * yCosine;
+  const float floorHeight = -ARM_PIVOT_HEIGHT_FROM_FLOOR_MM;
+
+  // The linkage stays above the floor; the modeled end-effector may touch it.
+  return xHeight > floorHeight && bHeight > floorHeight &&
+         cHeight > floorHeight && wristHeight >= floorHeight &&
+         pose.heightMm >= floorHeight;
 }
 
 bool calculatePlanarInverse(float reachMm, float heightMm, PlanarPose& pose) {
@@ -647,7 +668,9 @@ bool calculatePlanarInverse(float reachMm, float heightMm, PlanarPose& pose) {
       directionFromVertical - acosf(clampUnit(xAngleCosine));
   pose.yLinkAngleRad =
       directionFromVertical + acosf(clampUnit(yAngleCosine));
-  return isfinite(pose.xLinkAngleRad) && isfinite(pose.yLinkAngleRad);
+  return isfinite(pose.xLinkAngleRad) && isfinite(pose.yLinkAngleRad) &&
+         isAllowedJointAnglePair(pose.xLinkAngleRad, pose.yLinkAngleRad) &&
+         isClearOfFloor(pose);
 }
 
 bool calculatePlanarForward(uint32_t xSteps, uint32_t ySteps,
@@ -663,6 +686,7 @@ bool calculatePlanarForward(uint32_t xSteps, uint32_t ySteps,
       xHomeAngle + static_cast<float>(xSteps) / stepsPerRadian;
   const float yAngle =
       yHomeAngle + static_cast<float>(ySteps) / stepsPerRadian;
+  // AD and DE use the same vertical-angle convention. AB points opposite DE.
   const float radialFromShoulder =
       ARM_X_LINK_LENGTH_MM * sinf(xAngle) +
       ARM_Y_LINK_LENGTH_MM * sinf(yAngle);
@@ -675,7 +699,9 @@ bool calculatePlanarForward(uint32_t xSteps, uint32_t ySteps,
   pose.sideRadiusMm = hypotf(radialFromShoulder, height);
   pose.xLinkAngleRad = xAngle;
   pose.yLinkAngleRad = yAngle;
-  return isAllowedPlanarPose(pose);
+  return isAllowedPlanarPose(pose) &&
+         isAllowedJointAnglePair(xAngle, yAngle) &&
+         isClearOfFloor(pose);
 }
 
 bool calculatePlanarTargetSteps(float reachMm, float heightMm,
@@ -683,7 +709,7 @@ bool calculatePlanarTargetSteps(float reachMm, float heightMm,
                                 uint32_t& targetYSteps,
                                 PlanarPose& targetPose) {
   if (!calculatePlanarInverse(reachMm, heightMm, targetPose)) {
-    Serial.println("Tu choi: toa do ngoai vung hinh hoc cua tay may.");
+    Serial.println("Tu choi: toa do vuot gioi han khop, tam voi hoac mat san.");
     return false;
   }
 
@@ -699,9 +725,9 @@ bool calculatePlanarTargetSteps(float reachMm, float heightMm,
       ARM_JOINT_STEPS_PER_DEGREE / radiansPerDegree;
   if (!isfinite(targetX) || !isfinite(targetY) || targetX < 0.0f ||
       targetY < 0.0f ||
-      targetX > X_MAX_POSITION_FROM_HOME_STEPS ||
-      targetY > Y_MAX_POSITION_FROM_HOME_STEPS) {
-    Serial.println("Tu choi: muc tieu vuot gioi han xung X/Y hien tai.");
+      targetX > static_cast<float>(UINT32_MAX) ||
+      targetY > static_cast<float>(UINT32_MAX)) {
+    Serial.println("Tu choi: muc tieu khong the bieu dien tu moc HOME.");
     return false;
   }
 
@@ -720,12 +746,15 @@ void jogXForDiagnostic(bool towardHome) {
     return;
   }
 
-  if (!towardHome && xHomed &&
-      xPositionFromHomeSteps + diagnosticJogSteps >
-          X_MAX_POSITION_FROM_HOME_STEPS) {
-    Serial.printf("Jog A bi chan: gioi han X la %lu xung tu home.\n",
-                  static_cast<unsigned long>(
-                      X_MAX_POSITION_FROM_HOME_STEPS));
+  if (!xHomed || !yHomed) {
+    Serial.println("Tu choi jog X: HOME ca X va Y truoc de kiem tra goc 35-145 do.");
+    return;
+  }
+
+  PlanarPose currentPose;
+  if (!calculatePlanarForward(xPositionFromHomeSteps,
+                              yPositionFromHomeSteps, currentPose)) {
+    Serial.println("Tu choi jog X: vi tri hien tai vuot goc hoac mat san.");
     return;
   }
 
@@ -756,6 +785,17 @@ void jogXForDiagnostic(bool towardHome) {
         xPositionFromHomeSteps = 0;
       }
       return;
+    }
+
+    const uint32_t nextXSteps = towardHome
+        ? xPositionFromHomeSteps - pulsesCompleted - 1
+        : xPositionFromHomeSteps + pulsesCompleted + 1;
+    PlanarPose nextPose;
+    if (!calculatePlanarForward(nextXSteps, yPositionFromHomeSteps,
+                                nextPose)) {
+      digitalWrite(STEPPER_STEP_PIN, LOW);
+      Serial.println("Jog X dung: buoc tiep theo vuot goc hoac mat san.");
+      break;
     }
 
     const uint32_t halfPeriodUs =
@@ -809,12 +849,15 @@ void jogYForDiagnostic(bool dirHigh) {
     return;
   }
 
-  if (!towardHome && yHomed &&
-      yPositionFromHomeSteps + INITIAL_DIAGNOSTIC_JOG_STEPS >
-          Y_MAX_POSITION_FROM_HOME_STEPS) {
-    Serial.printf("Jog I bi chan: gioi han Y la %lu xung tu home.\n",
-                  static_cast<unsigned long>(
-                      Y_MAX_POSITION_FROM_HOME_STEPS));
+  if (!xHomed || !yHomed) {
+    Serial.println("Tu choi jog Y: HOME ca X va Y truoc de kiem tra goc 35-145 do.");
+    return;
+  }
+
+  PlanarPose currentPose;
+  if (!calculatePlanarForward(xPositionFromHomeSteps,
+                              yPositionFromHomeSteps, currentPose)) {
+    Serial.println("Tu choi jog Y: vi tri hien tai vuot goc hoac mat san.");
     return;
   }
 
@@ -846,6 +889,17 @@ void jogYForDiagnostic(bool dirHigh) {
         yPositionFromHomeSteps = 0;
       }
       return;
+    }
+
+    const uint32_t nextYSteps = towardHome
+        ? yPositionFromHomeSteps - pulsesCompleted - 1
+        : yPositionFromHomeSteps + pulsesCompleted + 1;
+    PlanarPose nextPose;
+    if (!calculatePlanarForward(xPositionFromHomeSteps, nextYSteps,
+                                nextPose)) {
+      digitalWrite(Y_STEPPER_STEP_PIN, LOW);
+      Serial.println("Jog Y dung: buoc tiep theo vuot goc hoac mat san.");
+      break;
     }
 
     const uint32_t halfPeriodUs =
@@ -965,15 +1019,9 @@ bool movePlanarJointsTo(uint32_t targetXSteps, uint32_t targetYSteps) {
     const uint32_t nextYSteps = static_cast<uint32_t>(
         static_cast<int32_t>(yPositionFromHomeSteps) +
         (stepY ? (yDelta > 0 ? 1 : -1) : 0));
-    if (nextXSteps > X_MAX_POSITION_FROM_HOME_STEPS ||
-        nextYSteps > Y_MAX_POSITION_FROM_HOME_STEPS) {
-      Serial.println("Dung Cartesian: buoc ke tiep vuot gioi han X/Y.");
-      return false;
-    }
-
     PlanarPose nextPose;
     if (!calculatePlanarForward(nextXSteps, nextYSteps, nextPose)) {
-      Serial.println("Dung Cartesian: buoc ke tiep ra ngoai vung hinh hoc.");
+      Serial.println("Dung Cartesian: buoc tiep theo vuot goc hoac mat san.");
       return false;
     }
 
@@ -1020,7 +1068,7 @@ void moveToPlanarCartesian(float reachMm, float heightMm) {
   PlanarPose currentPose;
   if (!calculatePlanarForward(xPositionFromHomeSteps,
                               yPositionFromHomeSteps, currentPose)) {
-    Serial.println("Tu choi: vi tri X/Y hien tai ngoai vung hinh hoc.");
+    Serial.println("Tu choi: vi tri X/Y hien tai vuot goc hoac mat san.");
     return;
   }
 
@@ -1305,7 +1353,7 @@ void handleSerialCommand() {
                             currentPose.xLinkAngleRad * 180.0f / PI,
                             currentPose.yLinkAngleRad * 180.0f / PI);
             } else {
-              Serial.println("Vi tri X/Y uoc tinh dang ngoai vung hinh hoc.");
+              Serial.println("Vi tri X/Y uoc tinh dang vuot goc hoac mat san.");
             }
           }
           Serial.printf("Trang thai Z: %s",
