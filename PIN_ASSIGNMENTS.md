@@ -26,6 +26,8 @@ Truoc khi dau day, doi chieu pinout dung model ESP32-S3 va CNC shield dang co. S
 
 ENABLE GPIO 6 la phuong an dung chung: khi active LOW, ca ba driver duoc enable neu cac chan EN duoc noi chung. Xac nhan shield co EN chung va phu hop dien ap muc logic truoc khi dung. Neu can bat/tat rieng tung truc, can danh rieng them GPIO va cap nhat so do truoc khi lap trinh.
 
+Che do 2D khoa Z phu thuoc vao EN chung hoat dong: firmware tu choi lenh Z va bat EN de giu goc yaw, nhung EN chung cung cap dong cho driver X/Y. Day la giu mo-men stepper, khong phai phanh co khi; neu EN Z khong duoc noi chung, firmware khong the bao dam Z dung yen khi chay X/Y.
+
 ## Dau cong tac home de xuat
 
 Moi cong tac la mot tiep diem doc lap, khong dua dien ap 5 V vao ESP32-S3.

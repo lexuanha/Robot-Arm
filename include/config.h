@@ -32,6 +32,7 @@ constexpr uint8_t Z_HOME_DIR_LEVEL = HIGH;
 constexpr float Z_MIN_POSITION_DEGREES = 0.0f;
 constexpr float Z_MAX_POSITION_DEGREES = 180.0f;
 constexpr float Z_STEPS_PER_DEGREE = 40.0f;
+constexpr float ARM_SPATIAL_PATH_SAMPLE_MM = 2.0f;
 constexpr uint32_t Z_MAX_POSITION_STEPS =
     static_cast<uint32_t>(Z_MAX_POSITION_DEGREES * Z_STEPS_PER_DEGREE);
 constexpr uint32_t Z_HOME_MAX_SEEK_STEPS = Z_MAX_POSITION_STEPS;

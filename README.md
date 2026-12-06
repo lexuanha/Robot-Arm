@@ -123,7 +123,7 @@ Firmware homing X va log gon da build va nap thanh cong len COM13 ngay 2026-11-2
 
 Da xac nhan `K`/DIR LOW dua Y ve home va cong tac dung chuyen dong. Gioi han Y 200 xung seek/position va back-off/re-approach 10 xung da duoc kiem chung truoc khi doi sang 1/16. Source hien tai scale thanh 3200 seek/position va 160 back-off/re-approach, giu cung hanh trinh vat ly cu; toc do homing ramp 1000–500 us nua chu ky.
 
-Nguoi dung xac nhan ca ba truc X/Y/Z hoat dong. Firmware Z cau hinh HOME theo DIR HIGH (dao voi cau hinh cu DIR LOW), dat goc home la 0 do va gioi han 0-180 do (toi da 7200 xung voi 40 xung/do). Lenh `C` jog DIR LOW va `V` jog DIR HIGH, mac dinh 5 xung moi lenh, co the dieu chinh 5-20 xung. Khi homing, DIR LOW la chieu lui cong tac. Ngay 2026-11-26, thoi gian xung jog/home/Cartesian duoc giam mot nua de tang toc do danh dinh len 2x; firmware duoc build va nap COM13. Chua co xac nhan phan cung sau thay doi toc do nay.
+Nguoi dung xac nhan ca ba truc X/Y/Z hoat dong. Truc Z dat goc HOME 0 do, gioi han phan mem 0-180 do (toi da 7200 xung tai 40 xung/do); chieu HOME da xac nhan la DIR HIGH, back-off la DIR LOW. Lenh `C` jog DIR LOW va `V` jog DIR HIGH, mac dinh 5 xung moi lenh, co the dieu chinh 5-20 xung. Ban firmware cu cho jog C/V chay nhung khong cap nhat bo dem Z, khien vi tri phan mem lech sau khi jog; source hien tai chi cho jog sau HOME, cap nhat tung xung va gioi han trong 0-180 do. Neu cong tac HOME Z kich hoat trong mot chuyen dong binh thuong, firmware dung chuyen dong va danh dau Z chua HOME; khong tu dat bo dem ve 0, vi chi quy trinh HOME moi xac lap lai moc. Can nap firmware hien tai va HOME Z lai sau bat ky jog nao bang firmware cu. Ngay 2026-11-26, thoi gian xung jog/home/Cartesian duoc giam mot nua de tang toc do danh dinh len 2x; firmware duoc build va nap COM13. Chua co xac nhan phan cung sau thay doi toc do nay.
 
 EN GPIO 6 dung chung co the enable ca ba driver khi jog/home X; chi cap nguon motor sau khi da chinh gioi han dong tung driver va co cau duoc giu an toan.
 
@@ -149,29 +149,29 @@ Khi truc X dai dien cho mot motor trong mot bo nhieu motor, chan STEP/DIR/ENABLE
 
 Nema 17 4-day can do hop cuon bang dong ho van nang: hai day co cung mot cuon se co dien tro gan thap hon, hai cuon la hai cap tach biet. Tuy nhien nen theo tai lieu dong co neu co san vi tung dong co co ten, mau sac day khong phai quy uoc co dinh.
 
-Trong firmware commissioning X/Y/Z hien tai, cac lenh jog rieng truc la `A/D` (X), `K/I` (Y), va `C/V` (Z). Jog X mac dinh 100 xung moi lan bam, tang/giam 25 xung bang `+`/`-`, gioi han toi da 500 xung (2.5 do moi lan bam o mac dinh, toi da 12.5 do). Jog Y/Z van mac dinh 5 xung; cac phim `+`/`-` dieu chinh kich thuoc jog chung trong gioi han 5-20 xung. Khi hieu chinh HOME, dung kich thuoc nho gan moc de tranh di qua vi tri can can.
+Trong firmware commissioning X/Y/Z hien tai, cac lenh jog rieng truc la `A/D` (X), `K/I` (Y), va `C/V` (Z). Jog X mac dinh 100 xung moi lan bam, tang/giam 25 xung bang `+`/`-`, gioi han toi da 500 xung (2.5 do moi lan bam o mac dinh, toi da 12.5 do). Jog Y/Z van mac dinh 5 xung; cac phim `+`/`-` dieu chinh kich thuoc jog chung trong gioi han 5-20 xung. Z phai HOME truoc khi jog va firmware chan tai moc 0/180 do. Khi hieu chinh HOME, dung kich thuoc nho gan moc de tranh di qua vi tri can can.
 
-### Dieu khien Cartesian 2D X/Y (ban thu nghiem)
+### Dieu khien Cartesian 2D/3D X/Y/Z (ban thu nghiem)
 
-Source hien co lenh `P <R_mm> <H_mm>` de dat toa do dau tay may trong mot mat phang:
+Firmware co hai che do chon bang `2` (2D, khoa Z) va `3` (3D, mo Z). Ca hai can HOME X/Y; chi che do 3D can HOME them Z:
 
-- `R_mm`: tam voi ngang tinh tu truc quay de den tam dau cong tac.
-- `H_mm`: do cao theo truc dung tinh tu tam truc A.
-- Motor quay de Z duoc giu nguyen; lenh nay chi phoi hop hai khop X/Y.
-- Can home ca X va Y truoc. Cau hinh Serial Monitor la 115200 baud va ket thuc lenh bang Newline/Enter.
-- Vi du toa do: `P 54.33 90.11` roi Enter. Vi du nay chi hop le neu IK chap nhan theo gioi han hinh hoc va xung; hay kiem tra preview truoc khi gui. `?` xem vi tri Cartesian uoc tinh; bam `Q` trong luc chay de dung.
+- **2D:** giao dien hien mat phang R/H; lenh `P <R_mm> <H_mm>`. X va Y dieu khien co cau phang, yaw Z bi khoa tai goc hien tai. Firmware tu choi lenh/jog/HOME Z trong che do nay.
+- **3D:** giao dien hien XYZ; lenh `P <X_mm> <Y_mm> <Z_mm>`. X/Y la toa do ngang trong he quy chieu gan truc A; Z la do cao tinh tu tam truc A (khong phai tu san). Dong co Z hien tai quay de theo yaw; yaw 0 do nam tren +X, tang theo chieu +Y va gioi han 0-180 do.
+- Chuyen sang 2D bang `2` sau khi HOME X/Y; khong can HOME Z vi Z chi bi khoa tai vi tri hien tai. Bam `3` de mo khoa Z va quay lai 3D. `?` xem trang thai/che do; bam `Q` de dung chuyen dong.
+- 3D noi suy duong XYZ thanh cac doan toi da 2 mm, tinh nghich dong hoc va phoi hop xung X/Y/Z; moi buoc dong co tiep tuc duoc kiem tra gioi han goc, mat san, tam voi va hanh trinh yaw. Day la bo dieu khien thu nghiem vong ho, chua co encoder hay tang toc lien tuc giua cac doan.
+- Vung xanh 3D la tap diem lay mau tu vung R/H an toan theo yaw 0-180 do, khong phai khoi cau day du. Cac toa do phia y am bi tu choi voi gioi han yaw hien tai.
 
 So do Cartesian dung co cau hinh binh hanh dong truc tai A: X dieu khien AD=137 mm; Y dieu khien AB=36 mm; BC=137 mm, CD=36 mm; khau ra DE=137 mm song song AB; offset dau gap nam ngang=42 mm. A la truc co dinh; B/D quay quanh A va huong duong R tren giao dien vuon sang phai. Trong hinh binh hanh ly tuong, E=A+AD+DE. Tam truc A cao 110 mm so voi san; firmware chan cac tu the co duong tam khau co cau cat mat san (H < -110 mm), trong khi tip dau gap duoc phep cham san tai H=-110 mm. Khi H<0, R phai >=110 mm. Chuyen dong van bi rang buoc boi goc AD-AB 35-145 do. Gioi han seek xung trong homing van la timeout loi de tranh chay vo han neu hong cong tac/day, khong phai gioi han van hanh.
 
 Gia tri hieu chinh X hien tai la offset +15 do: goc HOME trong mo hinh = -60 + 15 = -45 do tinh tu phuong thang dung (135 do neu hien thi goc tu phuong ngang). Nguoi dung da jog A 18 lan, moi lan 100 xung, tong 1800 xung; voi he so 40 xung/do, khoang tu HOME den khau AD thang dung la 45 do. Day la so xung uoc tinh cua firmware, khong co encoder; can xac nhan lai bang HOME va quan sat co khi sau khi nap firmware. HOME theo offset moi co ban kinh khoang 90.21 mm, trong gioi han hinh hoc toi thieu 90.00 mm. Truc Y chua hieu chinh. Neu sai lech thay doi theo hanh trinh, kiem tra ti so truyen, hut buoc va do ro co khi thay vi tiep tuc tang offset. Giao dien ve vi tri hien tai theo so xung sau khi dong bo trang thai.
 
-Muc tieu Cartesian khong bi gioi han boi so xung toi da tu HOME; no bi tu choi neu ngoai hinh hoc/goc 35-145 do, vi pham mat san, vi pham R>=110 mm khi H<0 hoac khong the bieu dien bo dem xung. Moi buoc duong di duoc kiem tra lai goc, mat san va gioi han R truoc khi phat xung. Rang buoc san dung mo hinh duong tam khau co cau; chua thay the kiem tra co khi thuc te. Cong tac HOME van dung de dung khi ve home; gioi han tim cong tac trong homing la timeout hanh trinh de tranh chay vo han neu loi cong tac/day. Hai truc noi suy dong bo bang DDA; Z quay de duoc giu nguyen boi lenh `P`.
+Lenh Cartesian bi tu choi neu ngoai hinh hoc/goc 35-145 do, vi pham mat san, vi pham R>=110 mm khi H<0, vuot yaw 0-180 do hoac khong the bieu dien bo dem xung. Cac rang buoc dung mo hinh duong tam khau co cau; chua thay the kiem tra va cham co khi thuc te. Cong tac HOME van dung de dung khi ve moc; gioi han seek trong homing la timeout hanh trinh de phat hien loi cong tac/day.
 
-Ban Cartesian cap nhat da build va upload COM13 thanh cong sau khi doi jumper sang 1/16. Nguoi dung sau do da bao HOME thanh cong ca X/Y voi gioi han xung moi. Vi tri la uoc tinh xung, khong co encoder, va gioi han hinh hoc khong thay the kiem tra va cham co khi. Chua co xac nhan motor da chay dung muc tieu bang thao tac keo tha `P`.
+Khoa Z trong che do 2D la khoa phan mem (tu choi lenh lam quay Z), khong phai chot/phanh co khi. Z duoc giu tai vi tri hien tai, khong can biet goc HOME. Firmware bat EN GPIO 6 de giu Z; theo so do hien tai EN dung chung, viec nay cung enable cac driver X/Y va co the lam nong motor. Mo-men giu se mat khi tat nguon/mat dien. Khong coi khoa phan mem la dung khan cap hay khoa co khi. Sau reset, firmware khoi dong o che do 3D; can HOME X/Y truoc khi chay 2D.
 
 ### Giao dien keo dau tay may
 
-Trang `web/arm_control.html` cho xem truoc dong hoc hai khop. Keo trong mat phang de chon muc tieu; motor chi nhan mot lenh sau khi tha chuot. Trang dung Web Serial tren Chrome/Edge va ket noi ESP32 qua USB, khong can them thu vien.
+Trang `web/arm_control.html` mo san mat phang R/H de xem va keo thu muc tieu 2D, ke ca khi chua ket noi. De chay motor o 2D, HOME X/Y va chuyen sang che do khoa Z; khong can HOME Z. Goc 3D mac dinh la isometric kieu orthographic de de danh gia hinh hoc; co cac goc dat san Isometric/Top/Front/Side. Trong 3D, chuot trai keo muc tieu X/Y tai cao do Z dang chon; chuot phai orbit, chuot giua hoac Shift+chuot trai pan, con lan zoom. Nhap XYZ de xem preview; chi gui lenh khi da ket noi va HOME ca ba truc. Dung nut che do de khoa/mo Z. Chieu yaw 0° = +X, yaw tang ve +Y la quy uoc phan mem, chua duoc xac nhan bang thu co khi. Sau khi nap, can thu mot doan ngan, toc do thap, khong tai nguy hiem va san sang dung truoc khi van hanh. Vi tri la uoc tinh theo xung, khong co encoder.
 
 Chay tu thu muc project trong PowerShell:
 

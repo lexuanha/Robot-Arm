@@ -16,6 +16,7 @@ bool yHomed = false;
 bool zHomeDirectionKnown = false;
 bool zHomeDirHigh = false;
 bool zHomed = false;
+bool zAxisLocked = false;
 float zPositionDegrees = 0.0f;
 int32_t zPositionSteps = 0;
 bool gripperServoReady = false;
@@ -312,6 +313,11 @@ void homeY() {
 }
 
 void homeZ() {
+  if (zAxisLocked) {
+    Serial.println("Tu choi HOME Z: dang o che do 2D, hay chuyen sang 3D truoc.");
+    return;
+  }
+
   uint32_t ignoredPosition = 0;
   zHomed = false;
   zPositionSteps = 0;
@@ -326,7 +332,43 @@ void homeZ() {
   }
 }
 
+void setZAxisLocked(bool locked) {
+  if (locked && (!xHomed || !yHomed)) {
+    Serial.println("Tu choi che do 2D: can HOME X va Y truoc.");
+    return;
+  }
+
+  zAxisLocked = locked;
+  if (zAxisLocked) {
+    enableStepper();
+    if (zHomed) {
+      Serial.printf("Che do dieu khien: 2D; Z KHOA tai %.1f do (driver dang giu).\n",
+                    zPositionDegrees);
+    } else {
+      Serial.println("Che do dieu khien: 2D; Z KHOA tai vi tri hien tai (chua HOME).");
+    }
+  } else {
+    Serial.println("Che do dieu khien: 3D; Z duoc phep quay.");
+  }
+}
+
+bool zPositionWithinSoftLimits() {
+  return zPositionSteps >= 0 &&
+      zPositionSteps <= static_cast<int32_t>(Z_MAX_POSITION_STEPS);
+}
+
+void invalidateZPosition(const char* operation) {
+  zHomed = false;
+  Serial.printf("Dung %s: HOME Z ACTIVE ngoai quy trinh HOME; giu bo dem uoc tinh "
+                "%ld xung, can HOME Z lai.\n",
+                operation, static_cast<long>(zPositionSteps));
+}
+
 bool moveZToDegrees(float targetDegrees) {
+  if (zAxisLocked) {
+    Serial.println("Tu choi Z: truc dang khoa trong che do 2D.");
+    return false;
+  }
   if (!isfinite(targetDegrees) ||
       targetDegrees < Z_MIN_POSITION_DEGREES ||
       targetDegrees > Z_MAX_POSITION_DEGREES) {
@@ -335,6 +377,11 @@ bool moveZToDegrees(float targetDegrees) {
   }
   if (!zHomed) {
     Serial.println("Tu choi Z: can HOME Z truoc.");
+    return false;
+  }
+  if (!zPositionWithinSoftLimits()) {
+    zHomed = false;
+    Serial.println("Tu choi Z: bo dem vi tri vuot gioi han; HOME Z lai.");
     return false;
   }
 
@@ -375,13 +422,7 @@ bool moveZToDegrees(float targetDegrees) {
     }
 
     if (!positiveAngle && digitalRead(Z_HOME_PIN) == HIGH) {
-      zPositionSteps = 0;
-      zPositionDegrees = 0.0f;
-      if (targetSteps == 0) {
-        Serial.println("Z xong: 0.0 do; da ve HOME.");
-        return true;
-      }
-      Serial.println("Dung Z: HOME Z kich hoat truoc muc tieu; da dat moc 0 do.");
+      invalidateZPosition("Z");
       return false;
     }
 
@@ -392,13 +433,7 @@ bool moveZToDegrees(float targetDegrees) {
     zPositionSteps += positiveAngle ? 1 : -1;
 
     if (!positiveAngle && digitalRead(Z_HOME_PIN) == HIGH) {
-      zPositionSteps = 0;
-      zPositionDegrees = 0.0f;
-      if (targetSteps == 0) {
-        Serial.println("Z xong: 0.0 do; da ve HOME.");
-        return true;
-      }
-      Serial.println("Dung Z: HOME Z kich hoat truoc muc tieu; da dat moc 0 do.");
+      invalidateZPosition("Z");
       return false;
     }
   }
@@ -487,12 +522,38 @@ bool setGripperServoAngle(float targetDegrees) {
 uint32_t diagnosticHalfPeriodForPulse(uint32_t pulseIndex, uint32_t stepCount);
 
 void jogZForDiagnostic(bool dirHigh) {
+  if (zAxisLocked) {
+    Serial.println("Tu choi jog Z: truc dang khoa trong che do 2D.");
+    return;
+  }
+  if (!zHomed) {
+    Serial.println("Tu choi jog Z: can HOME Z truoc de ap dung gioi han hanh trinh.");
+    return;
+  }
+  if (!zPositionWithinSoftLimits()) {
+    zHomed = false;
+    Serial.println("Tu choi jog Z: vi tri uoc tinh ngoai gioi han; HOME Z lai.");
+    return;
+  }
+
+  const bool positiveAngle = dirHigh != (Z_HOME_DIR_LEVEL == HIGH);
+  const uint32_t remainingSteps = positiveAngle
+      ? Z_MAX_POSITION_STEPS - static_cast<uint32_t>(zPositionSteps)
+      : static_cast<uint32_t>(zPositionSteps);
+  if (remainingSteps == 0) {
+    Serial.printf("Dung jog Z: da toi gioi han %s.\n",
+                  positiveAngle ? "180 do" : "0 do");
+    return;
+  }
+  const uint32_t stepCount = min(diagnosticJogSteps, remainingSteps);
   const bool homeActive = digitalRead(Z_HOME_PIN) == HIGH;
   if (homeActive &&
-      (!zHomeDirectionKnown || dirHigh == zHomeDirHigh)) {
-    Serial.println(zHomeDirectionKnown
-                       ? "HOME Z dang ACTIVE; chan chieu ve cong tac."
-                       : "HOME Z dang ACTIVE, chua biet chieu back-off; hay nha cong tac truoc.");
+      zHomeDirectionKnown && dirHigh == zHomeDirHigh) {
+    invalidateZPosition("jog Z");
+    return;
+  }
+  if (homeActive && !zHomeDirectionKnown) {
+    Serial.println("HOME Z dang ACTIVE, chua biet chieu back-off; hay nha cong tac truoc.");
     return;
   }
 
@@ -501,7 +562,7 @@ void jogZForDiagnostic(bool dirHigh) {
   delayMicroseconds(2);
 
   uint32_t pulsesCompleted = 0;
-  for (uint32_t i = 0; i < diagnosticJogSteps; ++i) {
+  for (uint32_t i = 0; i < stepCount; ++i) {
     if (digitalRead(Z_HOME_PIN) == HIGH) {
       if (!zHomeDirectionKnown) {
         zHomeDirectionKnown = true;
@@ -509,32 +570,35 @@ void jogZForDiagnostic(bool dirHigh) {
       }
       if (dirHigh == zHomeDirHigh) {
         digitalWrite(Z_STEPPER_STEP_PIN, LOW);
-        Serial.println("HOME Z ACTIVE; da dung chieu ve cong tac.");
+        invalidateZPosition("jog Z");
         return;
       }
     }
 
     const uint32_t halfPeriodUs =
-        diagnosticHalfPeriodForPulse(i, diagnosticJogSteps);
+        diagnosticHalfPeriodForPulse(i, stepCount);
     digitalWrite(Z_STEPPER_STEP_PIN, HIGH);
     delayMicroseconds(halfPeriodUs);
     const bool homeActivatedDuringPulse = digitalRead(Z_HOME_PIN) == HIGH;
     digitalWrite(Z_STEPPER_STEP_PIN, LOW);
+    zPositionSteps += positiveAngle ? 1 : -1;
+    zPositionDegrees =
+        static_cast<float>(zPositionSteps) / Z_STEPS_PER_DEGREE;
     if (homeActivatedDuringPulse && !zHomeDirectionKnown) {
       zHomeDirectionKnown = true;
       zHomeDirHigh = dirHigh;
     }
     ++pulsesCompleted;
     if (homeActivatedDuringPulse && dirHigh == zHomeDirHigh) {
-      Serial.println("HOME Z ACTIVE; da dung chieu ve cong tac.");
+      invalidateZPosition("jog Z");
       return;
     }
     delayMicroseconds(halfPeriodUs);
   }
 
-  Serial.printf("Jog Z %lu xung, DIR=%s\n",
+  Serial.printf("Jog Z %lu xung, DIR=%s; vi tri uoc tinh %.1f do.\n",
                 static_cast<unsigned long>(pulsesCompleted),
-                dirHigh ? "HIGH" : "LOW");
+                dirHigh ? "HIGH" : "LOW", zPositionDegrees);
 }
 
 uint32_t diagnosticHalfPeriodForPulse(uint32_t pulseIndex, uint32_t stepCount) {
@@ -1059,7 +1123,258 @@ bool movePlanarJointsTo(uint32_t targetXSteps, uint32_t targetYSteps) {
   return true;
 }
 
+bool calculateSpatialTargetSteps(float worldXmm, float worldYmm,
+                                 float worldZmm, uint32_t& targetXSteps,
+                                 uint32_t& targetYSteps,
+                                 int32_t& targetZSteps, float& targetYawDegrees,
+                                 PlanarPose& targetPose) {
+  if (!isfinite(worldXmm) || !isfinite(worldYmm) || !isfinite(worldZmm)) {
+    Serial.println("Tu choi 3D: toa do phai la so huu han.");
+    return false;
+  }
+
+  const float reachMm = hypotf(worldXmm, worldYmm);
+  targetYawDegrees = atan2f(worldYmm, worldXmm) * 180.0f / PI;
+  if (targetYawDegrees < Z_MIN_POSITION_DEGREES ||
+      targetYawDegrees > Z_MAX_POSITION_DEGREES) {
+    Serial.println("Tu choi 3D: yaw phai nam trong goc Z 0-180 do.");
+    return false;
+  }
+  if (!calculatePlanarTargetSteps(reachMm, worldZmm, targetXSteps,
+                                  targetYSteps, targetPose)) {
+    return false;
+  }
+
+  targetZSteps = static_cast<int32_t>(
+      lroundf(targetYawDegrees * Z_STEPS_PER_DEGREE));
+  return targetZSteps >= 0 &&
+         targetZSteps <= static_cast<int32_t>(Z_MAX_POSITION_STEPS);
+}
+
+bool moveSpatialJointsTo(uint32_t targetXSteps, uint32_t targetYSteps,
+                         int32_t targetZSteps) {
+  if (!zPositionWithinSoftLimits()) {
+    zHomed = false;
+    Serial.println("Tu choi 3D: bo dem vi tri Z vuot gioi han; HOME Z lai.");
+    return false;
+  }
+  if (targetZSteps < 0 ||
+      targetZSteps > static_cast<int32_t>(Z_MAX_POSITION_STEPS)) {
+    Serial.println("Tu choi 3D: goc Z muc tieu vuot gioi han 0-180 do.");
+    return false;
+  }
+
+  const int32_t xDelta = static_cast<int32_t>(targetXSteps) -
+                         static_cast<int32_t>(xPositionFromHomeSteps);
+  const int32_t yDelta = static_cast<int32_t>(targetYSteps) -
+                         static_cast<int32_t>(yPositionFromHomeSteps);
+  const int32_t zDelta = targetZSteps - zPositionSteps;
+  const uint32_t xSteps = static_cast<uint32_t>(abs(xDelta));
+  const uint32_t ySteps = static_cast<uint32_t>(abs(yDelta));
+  const uint32_t zSteps = static_cast<uint32_t>(abs(zDelta));
+  const uint32_t totalSteps =
+      max(xSteps, max(ySteps, zSteps));
+  if (totalSteps == 0) {
+    return true;
+  }
+
+  const uint8_t xAwayDirLevel = X_HOME_DIR_LEVEL == HIGH ? LOW : HIGH;
+  const uint8_t yAwayDirLevel = Y_HOME_DIR_LEVEL == HIGH ? LOW : HIGH;
+  const uint8_t zAwayDirLevel = Z_HOME_DIR_LEVEL == HIGH ? LOW : HIGH;
+  if (xDelta != 0) {
+    digitalWrite(STEPPER_DIR_PIN,
+                 xDelta > 0 ? xAwayDirLevel : X_HOME_DIR_LEVEL);
+  }
+  if (yDelta != 0) {
+    digitalWrite(Y_STEPPER_DIR_PIN,
+                 yDelta > 0 ? yAwayDirLevel : Y_HOME_DIR_LEVEL);
+  }
+  if (zDelta != 0) {
+    digitalWrite(Z_STEPPER_DIR_PIN,
+                 zDelta > 0 ? zAwayDirLevel : Z_HOME_DIR_LEVEL);
+  }
+  enableStepper();
+  delayMicroseconds(2);
+
+  uint32_t xAccumulator = 0;
+  uint32_t yAccumulator = 0;
+  uint32_t zAccumulator = 0;
+  for (uint32_t pulseIndex = 0; pulseIndex < totalSteps; ++pulseIndex) {
+    if (pollCartesianAbort()) {
+      Serial.println("Da huy chuyen dong 3D boi Q.");
+      return false;
+    }
+
+    xAccumulator += xSteps;
+    const bool stepX = xAccumulator >= totalSteps;
+    if (stepX) xAccumulator -= totalSteps;
+    yAccumulator += ySteps;
+    const bool stepY = yAccumulator >= totalSteps;
+    if (stepY) yAccumulator -= totalSteps;
+    zAccumulator += zSteps;
+    const bool stepZ = zAccumulator >= totalSteps;
+    if (stepZ) zAccumulator -= totalSteps;
+
+    if (stepX && xDelta < 0 && digitalRead(X_HOME_PIN) == HIGH) {
+      xPositionFromHomeSteps = 0;
+      Serial.println("HOME X ACTIVE; dung chuyen dong 3D.");
+      return false;
+    }
+    if (stepY && yDelta < 0 && digitalRead(Y_HOME_PIN) == HIGH) {
+      yPositionFromHomeSteps = 0;
+      Serial.println("HOME Y ACTIVE; dung chuyen dong 3D.");
+      return false;
+    }
+    if (stepZ && zDelta < 0 && digitalRead(Z_HOME_PIN) == HIGH) {
+      invalidateZPosition("3D");
+      return false;
+    }
+
+    const int32_t nextXSigned =
+        static_cast<int32_t>(xPositionFromHomeSteps) +
+        (stepX ? (xDelta > 0 ? 1 : -1) : 0);
+    const int32_t nextYSigned =
+        static_cast<int32_t>(yPositionFromHomeSteps) +
+        (stepY ? (yDelta > 0 ? 1 : -1) : 0);
+    const int32_t nextZSteps =
+        zPositionSteps + (stepZ ? (zDelta > 0 ? 1 : -1) : 0);
+    if (nextXSigned < 0 || nextYSigned < 0 || nextZSteps < 0 ||
+        nextZSteps > static_cast<int32_t>(Z_MAX_POSITION_STEPS)) {
+      Serial.println("Dung 3D: buoc tiep theo vuot gioi han hanh trinh.");
+      return false;
+    }
+
+    PlanarPose nextPose;
+    if (!calculatePlanarForward(static_cast<uint32_t>(nextXSigned),
+                                static_cast<uint32_t>(nextYSigned),
+                                nextPose)) {
+      Serial.println("Dung 3D: buoc tiep theo vuot vung an toan X/Y.");
+      return false;
+    }
+
+    const uint32_t halfPeriodUs =
+        cartesianHalfPeriodForPulse(pulseIndex, totalSteps);
+    if (stepX) digitalWrite(STEPPER_STEP_PIN, HIGH);
+    if (stepY) digitalWrite(Y_STEPPER_STEP_PIN, HIGH);
+    if (stepZ) digitalWrite(Z_STEPPER_STEP_PIN, HIGH);
+    delayMicroseconds(halfPeriodUs);
+    if (stepX) digitalWrite(STEPPER_STEP_PIN, LOW);
+    if (stepY) digitalWrite(Y_STEPPER_STEP_PIN, LOW);
+    if (stepZ) digitalWrite(Z_STEPPER_STEP_PIN, LOW);
+    delayMicroseconds(halfPeriodUs);
+
+    xPositionFromHomeSteps = static_cast<uint32_t>(nextXSigned);
+    yPositionFromHomeSteps = static_cast<uint32_t>(nextYSigned);
+    zPositionSteps = nextZSteps;
+    zPositionDegrees =
+        static_cast<float>(zPositionSteps) / Z_STEPS_PER_DEGREE;
+
+    if (stepX && xDelta < 0 && digitalRead(X_HOME_PIN) == HIGH) {
+      xPositionFromHomeSteps = 0;
+      Serial.println("HOME X ACTIVE; dung chuyen dong 3D.");
+      return false;
+    }
+    if (stepY && yDelta < 0 && digitalRead(Y_HOME_PIN) == HIGH) {
+      yPositionFromHomeSteps = 0;
+      Serial.println("HOME Y ACTIVE; dung chuyen dong 3D.");
+      return false;
+    }
+    if (stepZ && zDelta < 0 && digitalRead(Z_HOME_PIN) == HIGH) {
+      invalidateZPosition("3D");
+      return false;
+    }
+  }
+  return true;
+}
+
+void moveToSpatialCartesian(float worldXmm, float worldYmm, float worldZmm) {
+  if (zAxisLocked) {
+    Serial.println("Tu choi 3D: hay chuyen sang che do 3D de mo khoa Z.");
+    return;
+  }
+  if (!xHomed || !yHomed || !zHomed) {
+    Serial.println("Tu choi 3D: can HOME ca X, Y va Z truoc.");
+    return;
+  }
+
+  PlanarPose currentPose;
+  if (!calculatePlanarForward(xPositionFromHomeSteps,
+                              yPositionFromHomeSteps, currentPose)) {
+    Serial.println("Tu choi 3D: vi tri X/Y hien tai vuot vung an toan.");
+    return;
+  }
+
+  const float currentYawDegrees = zPositionDegrees;
+  const float currentYawRadians = currentYawDegrees * PI / 180.0f;
+  const float currentXmm = currentPose.reachMm * cosf(currentYawRadians);
+  const float currentYmm = currentPose.reachMm * sinf(currentYawRadians);
+  const float deltaX = worldXmm - currentXmm;
+  const float deltaY = worldYmm - currentYmm;
+  const float deltaZ = worldZmm - currentPose.heightMm;
+  const float distanceMm =
+      sqrtf(deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ);
+  const float maximumPossiblePathMm =
+      2.0f * (ARM_X_LINK_LENGTH_MM + ARM_Y_LINK_LENGTH_MM +
+              ARM_END_EFFECTOR_OFFSET_MM);
+  if (!isfinite(distanceMm) || distanceMm > maximumPossiblePathMm) {
+    Serial.println("Tu choi 3D: do dai duong di vuot tam voi co cau.");
+    return;
+  }
+  const uint32_t segmentCount = static_cast<uint32_t>(
+      ceilf(distanceMm / ARM_SPATIAL_PATH_SAMPLE_MM));
+
+  uint32_t targetXSteps = 0;
+  uint32_t targetYSteps = 0;
+  int32_t targetZSteps = 0;
+  float targetYawDegrees = 0.0f;
+  PlanarPose targetPose;
+  for (uint32_t segment = 1; segment <= segmentCount; ++segment) {
+    const float fraction = static_cast<float>(segment) / segmentCount;
+    if (!calculateSpatialTargetSteps(
+            currentXmm + deltaX * fraction,
+            currentYmm + deltaY * fraction,
+            currentPose.heightMm + deltaZ * fraction,
+            targetXSteps, targetYSteps, targetZSteps, targetYawDegrees,
+            targetPose)) {
+      Serial.println("Tu choi 3D: duong di cat ngoai vung an toan.");
+      return;
+    }
+  }
+
+  if (segmentCount == 0) {
+    Serial.println("3D da o tai muc tieu.");
+    return;
+  }
+
+  Serial.printf("3D muc tieu X=%.1f Y=%.1f Z=%.1f mm; yaw=%.1f do.\n",
+                worldXmm, worldYmm, worldZmm, targetYawDegrees);
+  Serial.println("Nhan Q de dung.");
+
+  for (uint32_t segment = 1; segment <= segmentCount; ++segment) {
+    const float fraction = static_cast<float>(segment) / segmentCount;
+    if (!calculateSpatialTargetSteps(
+            currentXmm + deltaX * fraction,
+            currentYmm + deltaY * fraction,
+            currentPose.heightMm + deltaZ * fraction,
+            targetXSteps, targetYSteps, targetZSteps, targetYawDegrees,
+            targetPose) ||
+        !moveSpatialJointsTo(targetXSteps, targetYSteps, targetZSteps)) {
+      return;
+    }
+  }
+
+  const float yawRadians = zPositionDegrees * PI / 180.0f;
+  const float finalXmm = targetPose.reachMm * cosf(yawRadians);
+  const float finalYmm = targetPose.reachMm * sinf(yawRadians);
+  Serial.printf("Cartesian 3D xong: X=%.1f Y=%.1f Z=%.1f mm; yaw=%.1f do.\n",
+                finalXmm, finalYmm, targetPose.heightMm, zPositionDegrees);
+}
+
 void moveToPlanarCartesian(float reachMm, float heightMm) {
+  if (!zAxisLocked) {
+    Serial.println("Tu choi 2D: chuyen sang che do 2D de khoa Z truoc.");
+    return;
+  }
   if (!xHomed || !yHomed) {
     Serial.println("Tu choi: can HOME ca X va Y truoc khi dung P.");
     return;
@@ -1138,13 +1453,24 @@ void finishCartesianCommand() {
   cartesianCommandLine[cartesianCommandLength] = '\0';
   float reachMm = 0.0f;
   float heightMm = 0.0f;
+  float worldZmm = 0.0f;
   char extraCharacter = '\0';
-  if (sscanf(cartesianCommandLine, "%f %f %c",
-             &reachMm, &heightMm, &extraCharacter) != 2) {
-    Serial.println("Cu phap: P <R_mm> <H_mm>, sau do nhan Enter.");
+  const int valueCount = sscanf(cartesianCommandLine, "%f %f %f %c",
+                                &reachMm, &heightMm, &worldZmm,
+                                &extraCharacter);
+  if (valueCount == 2) {
+    moveToPlanarCartesian(reachMm, heightMm);
+  } else if (valueCount == 3) {
+    moveToSpatialCartesian(reachMm, heightMm, worldZmm);
+  } else {
+    Serial.println("Cu phap 2D: P <R_mm> <H_mm>; 3D: P <X_mm> <Y_mm> <Z_mm>.");
     return;
   }
-  moveToPlanarCartesian(reachMm, heightMm);
+}
+
+void printControlMode() {
+  Serial.printf("Che do dieu khien: %s\n",
+                zAxisLocked ? "2D (Z KHOA)" : "3D (Z MO)");
 }
 
 void finishZCommand() {
@@ -1183,13 +1509,15 @@ void printStepCommands() {
   Serial.println("A = DIR LOW, lui khoi home; van duoc phep back-off khi cong tac active.");
   Serial.println("+ tang 5 xung (toi da 20); - giam 5 xung (toi thieu 5).");
   Serial.println("K = DIR LOW, huong home Y; I = DIR HIGH, back-off.");
-  Serial.println("C = thu Z DIR LOW; V = thu Z DIR HIGH; mac dinh 5 xung moi lenh.");
+  Serial.println("C/V = jog Z DIR LOW/HIGH; can HOME Z va bi chan tai 0-180 do.");
   Serial.println("Neu HOME Z tac dong, dung chieu ve cong tac; chieu doi dien de back-off.");
   Serial.printf("H = home X (toi da %lu xung); Y = home Y (toi da %lu xung); Q = huy.\n",
                 static_cast<unsigned long>(X_HOME_MAX_SEEK_STEPS),
                 static_cast<unsigned long>(Y_HOME_MAX_SEEK_STEPS));
-  Serial.println("P <R_mm> <H_mm> + Enter = di chuyen Cartesian trong mat phang.");
-  Serial.println("P chi chay sau khi HOME ca X/Y; Z quay de duoc giu nguyen.");
+  Serial.println("2 = che do 2D khoa Z; 3 = che do 3D mo Z.");
+  Serial.println("Che do 2D: P <R_mm> <H_mm>; can HOME X/Y.");
+  Serial.println("Che do 3D: P <X_mm> <Y_mm> <Z_mm>; can HOME ca X/Y/Z.");
+  Serial.println("Trong 3D, Z toa do la chieu cao tu truc A; Z dong co la yaw 0-180 do.");
   Serial.printf("T = home Z (DIR %s); Z <goc> = dat truc Z trong khoang 0 den 180 do.\n",
                 Z_HOME_DIR_LEVEL == HIGH ? "HIGH" : "LOW");
   Serial.println("G <goc> = dat servo kep MG90S trong khoang 5 den 100 do.");
@@ -1310,6 +1638,12 @@ void handleSerialCommand() {
           zCommandLength = 0;
           Serial.println("Nhap goc Z (0 den 180), roi Enter.");
           break;
+        case '2':
+          setZAxisLocked(true);
+          break;
+        case '3':
+          setZAxisLocked(false);
+          break;
         case 'G':
           collectingGripperCommand = true;
           gripperCommandOverflow = false;
@@ -1320,8 +1654,13 @@ void handleSerialCommand() {
           collectingCartesianCommand = true;
           cartesianCommandOverflow = false;
           cartesianCommandLength = 0;
-          Serial.println("Nhap R (tam voi ngang, mm) va H (do cao, mm), roi Enter.");
-          Serial.println("Vi du rat ngan gan home: 74.4 132.6. Bam Q de huy.");
+          if (zAxisLocked) {
+            Serial.println("Nhap R (tam voi ngang, mm) va H (do cao tu A, mm), roi Enter.");
+            Serial.println("Bam Q de huy.");
+          } else {
+            Serial.println("Nhap X Y Z (mm; Z cao tu A), roi Enter.");
+            Serial.println("Bam Q de huy.");
+          }
           break;
         case '?':
           printStepCommands();
@@ -1342,6 +1681,7 @@ void handleSerialCommand() {
                           static_cast<unsigned long>(yPositionFromHomeSteps));
           }
           Serial.println();
+          printControlMode();
           if (xHomed && yHomed) {
             PlanarPose currentPose;
             if (calculatePlanarForward(xPositionFromHomeSteps,
@@ -1359,8 +1699,9 @@ void handleSerialCommand() {
           Serial.printf("Trang thai Z: %s",
                         zHomed ? "DA HOME" : "CHUA HOME");
           if (zHomed) {
-            Serial.printf(", %.1f do",
-                          zPositionDegrees);
+            Serial.printf(", %.1f do, %ld xung tu home",
+                          zPositionDegrees,
+                          static_cast<long>(zPositionSteps));
           }
           Serial.printf("; chieu ve cong tac %s\n",
                         zHomeDirectionKnown
