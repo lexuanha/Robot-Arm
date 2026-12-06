@@ -68,6 +68,7 @@ constexpr uint32_t HOME_INPUT_TIMEOUT_MS = 250;
 constexpr float ARM_END_EFFECTOR_OFFSET_MM = 42.0f;
 constexpr float ARM_PIVOT_HEIGHT_FROM_FLOOR_MM = 110.0f;
 constexpr float ARM_MIN_REACH_BELOW_AXIS_MM = 110.0f;
+constexpr float ARM_PLANAR_PATH_GRID_SPACING_MM = 5.0f;
 // Interior angle between X/Y links is constrained to 35..145 degrees.
 constexpr float ARM_SHANKS_MIN_ANGLE_COS = 0.819152044f;  // cos(35 deg)
 constexpr float ARM_SHANKS_MAX_ANGLE_COS = -0.819152044f; // cos(145 deg)

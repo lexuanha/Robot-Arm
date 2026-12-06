@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "config.h"
 
@@ -45,6 +46,40 @@ struct PlanarPose {
   float xLinkAngleRad;
   float yLinkAngleRad;
 };
+
+constexpr float PLANAR_PATH_MIN_REACH_MM = 0.0f;
+constexpr float PLANAR_PATH_MAX_REACH_MM =
+    ARM_X_LINK_LENGTH_MM + ARM_Y_LINK_LENGTH_MM +
+    ARM_END_EFFECTOR_OFFSET_MM;
+constexpr float PLANAR_PATH_MIN_HEIGHT_MM = -ARM_PIVOT_HEIGHT_FROM_FLOOR_MM;
+constexpr float PLANAR_PATH_MAX_HEIGHT_MM =
+    ARM_X_LINK_LENGTH_MM + ARM_Y_LINK_LENGTH_MM;
+constexpr uint16_t PLANAR_PATH_REACH_COUNT = static_cast<uint16_t>(
+    (PLANAR_PATH_MAX_REACH_MM - PLANAR_PATH_MIN_REACH_MM +
+     ARM_PLANAR_PATH_GRID_SPACING_MM - 0.001f) /
+    ARM_PLANAR_PATH_GRID_SPACING_MM) + 1;
+constexpr uint16_t PLANAR_PATH_HEIGHT_COUNT = static_cast<uint16_t>(
+    (PLANAR_PATH_MAX_HEIGHT_MM - PLANAR_PATH_MIN_HEIGHT_MM +
+     ARM_PLANAR_PATH_GRID_SPACING_MM - 0.001f) /
+    ARM_PLANAR_PATH_GRID_SPACING_MM) + 1;
+constexpr uint16_t PLANAR_PATH_CELL_COUNT =
+    PLANAR_PATH_REACH_COUNT * PLANAR_PATH_HEIGHT_COUNT;
+constexpr uint8_t PLANAR_PATH_CONNECTOR_RADIUS_CELLS = 4;
+constexpr uint8_t PLANAR_PATH_MAX_SHORTCUT_CELLS = 16;
+constexpr uint8_t PLANAR_PATH_PARENT_ROOT = 8;
+constexpr uint8_t PLANAR_PATH_CELL_UNKNOWN = 0;
+constexpr uint8_t PLANAR_PATH_CELL_BLOCKED = 1;
+constexpr uint8_t PLANAR_PATH_CELL_OPEN = 2;
+constexpr uint8_t PLANAR_PATH_CELL_VISITED = 3;
+
+uint8_t planarPathCellState[PLANAR_PATH_CELL_COUNT];
+uint8_t planarPathParent[PLANAR_PATH_CELL_COUNT];
+uint8_t planarPathGoalConnection[PLANAR_PATH_CELL_COUNT];
+uint32_t planarPathXSteps[PLANAR_PATH_CELL_COUNT];
+uint32_t planarPathYSteps[PLANAR_PATH_CELL_COUNT];
+uint16_t planarPathQueue[PLANAR_PATH_CELL_COUNT];
+uint16_t planarPathReverse[PLANAR_PATH_CELL_COUNT];
+uint16_t planarPathRoute[PLANAR_PATH_CELL_COUNT];
 
 struct HomeSwitchState {
   const char* axis;
@@ -768,14 +803,16 @@ bool calculatePlanarForward(uint32_t xSteps, uint32_t ySteps,
          isClearOfFloor(pose);
 }
 
-bool calculatePlanarTargetSteps(float reachMm, float heightMm,
-                                uint32_t& targetXSteps,
-                                uint32_t& targetYSteps,
-                                PlanarPose& targetPose) {
+bool calculatePlanarTargetStepsQuiet(float reachMm, float heightMm,
+                                    uint32_t& targetXSteps,
+                                    uint32_t& targetYSteps,
+                                    PlanarPose& targetPose,
+                                    bool& poseIsSafe) {
+  poseIsSafe = false;
   if (!calculatePlanarInverse(reachMm, heightMm, targetPose)) {
-    Serial.println("Tu choi: toa do vuot gioi han khop, tam voi hoac mat san.");
     return false;
   }
+  poseIsSafe = true;
 
   const float radiansPerDegree = PI / 180.0f;
   const float targetX =
@@ -791,12 +828,27 @@ bool calculatePlanarTargetSteps(float reachMm, float heightMm,
       targetY < 0.0f ||
       targetX > static_cast<float>(UINT32_MAX) ||
       targetY > static_cast<float>(UINT32_MAX)) {
-    Serial.println("Tu choi: muc tieu khong the bieu dien tu moc HOME.");
     return false;
   }
 
   targetXSteps = static_cast<uint32_t>(lroundf(targetX));
   targetYSteps = static_cast<uint32_t>(lroundf(targetY));
+  return true;
+}
+
+bool calculatePlanarTargetSteps(float reachMm, float heightMm,
+                                uint32_t& targetXSteps,
+                                uint32_t& targetYSteps,
+                                PlanarPose& targetPose) {
+  bool poseIsSafe = false;
+  if (!calculatePlanarTargetStepsQuiet(reachMm, heightMm, targetXSteps,
+                                       targetYSteps, targetPose,
+                                       poseIsSafe)) {
+    Serial.println(poseIsSafe
+        ? "Tu choi: muc tieu khong the bieu dien tu moc HOME."
+        : "Tu choi: toa do vuot gioi han khop, tam voi hoac mat san.");
+    return false;
+  }
   return true;
 }
 
@@ -1019,6 +1071,348 @@ bool pollCartesianAbort() {
   return false;
 }
 
+bool isPlanarJointMoveSafe(uint32_t startXSteps, uint32_t startYSteps,
+                           uint32_t targetXSteps, uint32_t targetYSteps) {
+  const bool xIncreasing = targetXSteps >= startXSteps;
+  const bool yIncreasing = targetYSteps >= startYSteps;
+  const uint32_t xSteps = xIncreasing
+      ? targetXSteps - startXSteps : startXSteps - targetXSteps;
+  const uint32_t ySteps = yIncreasing
+      ? targetYSteps - startYSteps : startYSteps - targetYSteps;
+  const uint32_t totalSteps = max(xSteps, ySteps);
+  if (totalSteps == 0) {
+    PlanarPose pose;
+    return calculatePlanarForward(startXSteps, startYSteps, pose);
+  }
+
+  uint32_t xAccumulator = 0;
+  uint32_t yAccumulator = 0;
+  uint32_t currentXSteps = startXSteps;
+  uint32_t currentYSteps = startYSteps;
+  for (uint32_t pulseIndex = 0; pulseIndex < totalSteps; ++pulseIndex) {
+    xAccumulator += xSteps;
+    const bool stepX = xAccumulator >= totalSteps;
+    if (stepX) xAccumulator -= totalSteps;
+    yAccumulator += ySteps;
+    const bool stepY = yAccumulator >= totalSteps;
+    if (stepY) yAccumulator -= totalSteps;
+
+    if (stepX) {
+      if (xIncreasing) {
+        if (currentXSteps == UINT32_MAX) return false;
+        ++currentXSteps;
+      } else {
+        if (currentXSteps == 0) return false;
+        --currentXSteps;
+      }
+    }
+    if (stepY) {
+      if (yIncreasing) {
+        if (currentYSteps == UINT32_MAX) return false;
+        ++currentYSteps;
+      } else {
+        if (currentYSteps == 0) return false;
+        --currentYSteps;
+      }
+    }
+
+    PlanarPose nextPose;
+    if (!calculatePlanarForward(currentXSteps, currentYSteps, nextPose)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool isSpatialJointMoveSafe(uint32_t startXSteps, uint32_t startYSteps,
+                            int32_t startZSteps, uint32_t targetXSteps,
+                            uint32_t targetYSteps, int32_t targetZSteps) {
+  const int32_t maximumZSteps =
+      static_cast<int32_t>(Z_MAX_POSITION_STEPS);
+  if (startZSteps < 0 || startZSteps > maximumZSteps ||
+      targetZSteps < 0 || targetZSteps > maximumZSteps) {
+    return false;
+  }
+
+  const int32_t xDelta = static_cast<int32_t>(targetXSteps) -
+                         static_cast<int32_t>(startXSteps);
+  const int32_t yDelta = static_cast<int32_t>(targetYSteps) -
+                         static_cast<int32_t>(startYSteps);
+  const int32_t zDelta = targetZSteps - startZSteps;
+  const uint32_t xSteps = static_cast<uint32_t>(abs(xDelta));
+  const uint32_t ySteps = static_cast<uint32_t>(abs(yDelta));
+  const uint32_t zSteps = static_cast<uint32_t>(abs(zDelta));
+  const uint32_t totalSteps = max(xSteps, max(ySteps, zSteps));
+  if (totalSteps == 0) {
+    PlanarPose pose;
+    return calculatePlanarForward(startXSteps, startYSteps, pose);
+  }
+
+  uint32_t xAccumulator = 0;
+  uint32_t yAccumulator = 0;
+  uint32_t zAccumulator = 0;
+  int32_t currentXSteps = static_cast<int32_t>(startXSteps);
+  int32_t currentYSteps = static_cast<int32_t>(startYSteps);
+  int32_t currentZSteps = startZSteps;
+  for (uint32_t pulseIndex = 0; pulseIndex < totalSteps; ++pulseIndex) {
+    xAccumulator += xSteps;
+    const bool stepX = xAccumulator >= totalSteps;
+    if (stepX) xAccumulator -= totalSteps;
+    yAccumulator += ySteps;
+    const bool stepY = yAccumulator >= totalSteps;
+    if (stepY) yAccumulator -= totalSteps;
+    zAccumulator += zSteps;
+    const bool stepZ = zAccumulator >= totalSteps;
+    if (stepZ) zAccumulator -= totalSteps;
+
+    currentXSteps += stepX ? (xDelta > 0 ? 1 : -1) : 0;
+    currentYSteps += stepY ? (yDelta > 0 ? 1 : -1) : 0;
+    currentZSteps += stepZ ? (zDelta > 0 ? 1 : -1) : 0;
+    if (currentXSteps < 0 || currentYSteps < 0 ||
+        currentZSteps < 0 || currentZSteps > maximumZSteps) {
+      return false;
+    }
+
+    PlanarPose nextPose;
+    if (!calculatePlanarForward(static_cast<uint32_t>(currentXSteps),
+                                static_cast<uint32_t>(currentYSteps),
+                                nextPose)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool preparePlanarPathCell(uint16_t cellIndex) {
+  if (planarPathCellState[cellIndex] != PLANAR_PATH_CELL_UNKNOWN) {
+    return planarPathCellState[cellIndex] != PLANAR_PATH_CELL_BLOCKED;
+  }
+
+  const uint16_t reachIndex = cellIndex % PLANAR_PATH_REACH_COUNT;
+  const uint16_t heightIndex = cellIndex / PLANAR_PATH_REACH_COUNT;
+  const float reachMm = PLANAR_PATH_MIN_REACH_MM +
+      static_cast<float>(reachIndex) * ARM_PLANAR_PATH_GRID_SPACING_MM;
+  const float heightMm = PLANAR_PATH_MIN_HEIGHT_MM +
+      static_cast<float>(heightIndex) * ARM_PLANAR_PATH_GRID_SPACING_MM;
+  PlanarPose pose;
+  bool poseIsSafe = false;
+  if (!calculatePlanarTargetStepsQuiet(
+          reachMm, heightMm, planarPathXSteps[cellIndex],
+          planarPathYSteps[cellIndex], pose, poseIsSafe)) {
+    planarPathCellState[cellIndex] = PLANAR_PATH_CELL_BLOCKED;
+    return false;
+  }
+
+  planarPathCellState[cellIndex] = PLANAR_PATH_CELL_OPEN;
+  return true;
+}
+
+bool findSafePlanarPath(uint32_t startXSteps, uint32_t startYSteps,
+                        const PlanarPose& startPose,
+                        uint32_t targetXSteps, uint32_t targetYSteps,
+                        const PlanarPose& targetPose,
+                        uint16_t& routeLength) {
+  memset(planarPathCellState, PLANAR_PATH_CELL_UNKNOWN,
+         sizeof(planarPathCellState));
+  memset(planarPathParent, UINT8_MAX, sizeof(planarPathParent));
+  memset(planarPathGoalConnection, 0,
+         sizeof(planarPathGoalConnection));
+  routeLength = 0;
+
+  const int startReachCenter = static_cast<int>(lroundf(
+      (startPose.reachMm - PLANAR_PATH_MIN_REACH_MM) /
+      ARM_PLANAR_PATH_GRID_SPACING_MM));
+  const int startHeightCenter = static_cast<int>(lroundf(
+      (startPose.heightMm - PLANAR_PATH_MIN_HEIGHT_MM) /
+      ARM_PLANAR_PATH_GRID_SPACING_MM));
+  const int targetReachCenter = static_cast<int>(lroundf(
+      (targetPose.reachMm - PLANAR_PATH_MIN_REACH_MM) /
+      ARM_PLANAR_PATH_GRID_SPACING_MM));
+  const int targetHeightCenter = static_cast<int>(lroundf(
+      (targetPose.heightMm - PLANAR_PATH_MIN_HEIGHT_MM) /
+      ARM_PLANAR_PATH_GRID_SPACING_MM));
+  const int connectorRadius = PLANAR_PATH_CONNECTOR_RADIUS_CELLS;
+  const int8_t reachOffsets[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+  const int8_t heightOffsets[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+
+  uint16_t queueHead = 0;
+  uint16_t queueTail = 0;
+  for (int heightIndex = startHeightCenter - connectorRadius;
+       heightIndex <= startHeightCenter + connectorRadius;
+       ++heightIndex) {
+    for (int reachIndex = startReachCenter - connectorRadius;
+         reachIndex <= startReachCenter + connectorRadius;
+         ++reachIndex) {
+      if (reachIndex < 0 ||
+          reachIndex >= PLANAR_PATH_REACH_COUNT ||
+          heightIndex < 0 ||
+          heightIndex >= PLANAR_PATH_HEIGHT_COUNT) {
+        continue;
+      }
+
+      const uint16_t cellIndex = static_cast<uint16_t>(
+          heightIndex * PLANAR_PATH_REACH_COUNT + reachIndex);
+      if (!preparePlanarPathCell(cellIndex) ||
+          !isPlanarJointMoveSafe(startXSteps, startYSteps,
+                                 planarPathXSteps[cellIndex],
+                                 planarPathYSteps[cellIndex])) {
+        continue;
+      }
+      if (planarPathCellState[cellIndex] != PLANAR_PATH_CELL_VISITED) {
+        planarPathCellState[cellIndex] = PLANAR_PATH_CELL_VISITED;
+        planarPathParent[cellIndex] = PLANAR_PATH_PARENT_ROOT;
+        planarPathQueue[queueTail++] = cellIndex;
+      }
+    }
+  }
+
+  if (queueTail == 0) {
+    return false;
+  }
+
+  for (int heightIndex = targetHeightCenter - connectorRadius;
+       heightIndex <= targetHeightCenter + connectorRadius;
+       ++heightIndex) {
+    for (int reachIndex = targetReachCenter - connectorRadius;
+         reachIndex <= targetReachCenter + connectorRadius;
+         ++reachIndex) {
+      if (reachIndex < 0 ||
+          reachIndex >= PLANAR_PATH_REACH_COUNT ||
+          heightIndex < 0 ||
+          heightIndex >= PLANAR_PATH_HEIGHT_COUNT) {
+        continue;
+      }
+
+      const uint16_t cellIndex = static_cast<uint16_t>(
+          heightIndex * PLANAR_PATH_REACH_COUNT + reachIndex);
+      if (preparePlanarPathCell(cellIndex) &&
+          isPlanarJointMoveSafe(planarPathXSteps[cellIndex],
+                                planarPathYSteps[cellIndex],
+                                targetXSteps, targetYSteps)) {
+        planarPathGoalConnection[cellIndex] = 1;
+      }
+    }
+  }
+
+  const int8_t reachDeltas[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+  const int8_t heightDeltas[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+  uint16_t goalCell = UINT16_MAX;
+  while (queueHead < queueTail) {
+    const uint16_t currentCell = planarPathQueue[queueHead++];
+    if (planarPathGoalConnection[currentCell]) {
+      goalCell = currentCell;
+      break;
+    }
+
+    const int currentReachIndex =
+        currentCell % PLANAR_PATH_REACH_COUNT;
+    const int currentHeightIndex =
+        currentCell / PLANAR_PATH_REACH_COUNT;
+    for (uint8_t direction = 0; direction < 8; ++direction) {
+      const int nextReachIndex =
+          currentReachIndex + reachDeltas[direction];
+      const int nextHeightIndex =
+          currentHeightIndex + heightDeltas[direction];
+      if (nextReachIndex < 0 ||
+          nextReachIndex >= PLANAR_PATH_REACH_COUNT ||
+          nextHeightIndex < 0 ||
+          nextHeightIndex >= PLANAR_PATH_HEIGHT_COUNT) {
+        continue;
+      }
+
+      const uint16_t nextCell = static_cast<uint16_t>(
+          nextHeightIndex * PLANAR_PATH_REACH_COUNT + nextReachIndex);
+      if (!preparePlanarPathCell(nextCell) ||
+          planarPathCellState[nextCell] == PLANAR_PATH_CELL_VISITED ||
+          !isPlanarJointMoveSafe(planarPathXSteps[currentCell],
+                                 planarPathYSteps[currentCell],
+                                 planarPathXSteps[nextCell],
+                                 planarPathYSteps[nextCell])) {
+        continue;
+      }
+
+      planarPathCellState[nextCell] = PLANAR_PATH_CELL_VISITED;
+      planarPathParent[nextCell] =
+          static_cast<uint8_t>((direction + 4) % 8);
+      planarPathQueue[queueTail++] = nextCell;
+    }
+  }
+
+  if (goalCell == UINT16_MAX) {
+    return false;
+  }
+
+  uint16_t reverseLength = 0;
+  uint16_t cellIndex = goalCell;
+  while (reverseLength < PLANAR_PATH_CELL_COUNT) {
+    planarPathReverse[reverseLength++] = cellIndex;
+    if (planarPathParent[cellIndex] == PLANAR_PATH_PARENT_ROOT) {
+      break;
+    }
+
+    const uint8_t parentDirection = planarPathParent[cellIndex];
+    const int reachIndex =
+        cellIndex % PLANAR_PATH_REACH_COUNT + reachOffsets[parentDirection];
+    const int heightIndex =
+        cellIndex / PLANAR_PATH_REACH_COUNT + heightOffsets[parentDirection];
+    if (reachIndex < 0 ||
+        reachIndex >= PLANAR_PATH_REACH_COUNT ||
+        heightIndex < 0 ||
+        heightIndex >= PLANAR_PATH_HEIGHT_COUNT) {
+      return false;
+    }
+    cellIndex = static_cast<uint16_t>(
+        heightIndex * PLANAR_PATH_REACH_COUNT + reachIndex);
+  }
+  if (reverseLength == 0 ||
+      planarPathParent[planarPathReverse[reverseLength - 1]] !=
+          PLANAR_PATH_PARENT_ROOT) {
+    return false;
+  }
+
+  for (uint16_t i = 0; i < reverseLength; ++i) {
+    planarPathRoute[i] = planarPathReverse[reverseLength - i - 1];
+  }
+
+  uint16_t optimizedLength = 0;
+  uint16_t routeIndex = 0;
+  uint32_t currentXSteps = startXSteps;
+  uint32_t currentYSteps = startYSteps;
+  while (routeIndex < reverseLength) {
+    uint16_t candidateIndex = routeIndex +
+        PLANAR_PATH_MAX_SHORTCUT_CELLS;
+    if (candidateIndex >= reverseLength) {
+      candidateIndex = reverseLength - 1;
+    }
+    uint16_t selectedIndex = routeIndex;
+    for (;;) {
+      const uint16_t candidateCell = planarPathRoute[candidateIndex];
+      if (isPlanarJointMoveSafe(currentXSteps, currentYSteps,
+                                planarPathXSteps[candidateCell],
+                                planarPathYSteps[candidateCell])) {
+        selectedIndex = candidateIndex;
+        break;
+      }
+      if (candidateIndex == routeIndex) {
+        return false;
+      }
+      --candidateIndex;
+    }
+
+    const uint16_t selectedCell = planarPathRoute[selectedIndex];
+    planarPathReverse[optimizedLength++] = selectedCell;
+    currentXSteps = planarPathXSteps[selectedCell];
+    currentYSteps = planarPathYSteps[selectedCell];
+    routeIndex = selectedIndex + 1;
+  }
+
+  routeLength = optimizedLength;
+  for (uint16_t i = 0; i < optimizedLength; ++i) {
+    planarPathRoute[i] = planarPathReverse[i];
+  }
+  return true;
+}
+
 bool movePlanarJointsTo(uint32_t targetXSteps, uint32_t targetYSteps) {
   const int32_t xDelta = static_cast<int32_t>(targetXSteps) -
                          static_cast<int32_t>(xPositionFromHomeSteps);
@@ -1145,6 +1539,33 @@ bool calculateSpatialTargetSteps(float worldXmm, float worldYmm,
     return false;
   }
 
+  targetZSteps = static_cast<int32_t>(
+      lroundf(targetYawDegrees * Z_STEPS_PER_DEGREE));
+  return targetZSteps >= 0 &&
+         targetZSteps <= static_cast<int32_t>(Z_MAX_POSITION_STEPS);
+}
+
+bool calculateSpatialTargetStepsQuiet(
+    float worldXmm, float worldYmm, float worldZmm,
+    uint32_t& targetXSteps, uint32_t& targetYSteps,
+    int32_t& targetZSteps, float& targetYawDegrees, PlanarPose& targetPose) {
+  if (!isfinite(worldXmm) || !isfinite(worldYmm) || !isfinite(worldZmm)) {
+    return false;
+  }
+
+  const float reachMm = hypotf(worldXmm, worldYmm);
+  targetYawDegrees = atan2f(worldYmm, worldXmm) * 180.0f / PI;
+  if (targetYawDegrees < Z_MIN_POSITION_DEGREES ||
+      targetYawDegrees > Z_MAX_POSITION_DEGREES) {
+    return false;
+  }
+
+  bool poseIsSafe = false;
+  if (!calculatePlanarTargetStepsQuiet(
+          reachMm, worldZmm, targetXSteps, targetYSteps, targetPose,
+          poseIsSafe)) {
+    return false;
+  }
   targetZSteps = static_cast<int32_t>(
       lroundf(targetYawDegrees * Z_STEPS_PER_DEGREE));
   return targetZSteps >= 0 &&
@@ -1296,6 +1717,11 @@ void moveToSpatialCartesian(float worldXmm, float worldYmm, float worldZmm) {
     Serial.println("Tu choi 3D: can HOME ca X, Y va Z truoc.");
     return;
   }
+  if (!zPositionWithinSoftLimits()) {
+    zHomed = false;
+    Serial.println("Tu choi 3D: bo dem vi tri Z vuot gioi han; HOME Z lai.");
+    return;
+  }
 
   PlanarPose currentPose;
   if (!calculatePlanarForward(xPositionFromHomeSteps,
@@ -1308,56 +1734,149 @@ void moveToSpatialCartesian(float worldXmm, float worldYmm, float worldZmm) {
   const float currentYawRadians = currentYawDegrees * PI / 180.0f;
   const float currentXmm = currentPose.reachMm * cosf(currentYawRadians);
   const float currentYmm = currentPose.reachMm * sinf(currentYawRadians);
-  const float deltaX = worldXmm - currentXmm;
-  const float deltaY = worldYmm - currentYmm;
-  const float deltaZ = worldZmm - currentPose.heightMm;
-  const float distanceMm =
-      sqrtf(deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ);
-  const float maximumPossiblePathMm =
-      2.0f * (ARM_X_LINK_LENGTH_MM + ARM_Y_LINK_LENGTH_MM +
-              ARM_END_EFFECTOR_OFFSET_MM);
-  if (!isfinite(distanceMm) || distanceMm > maximumPossiblePathMm) {
-    Serial.println("Tu choi 3D: do dai duong di vuot tam voi co cau.");
-    return;
-  }
-  const uint32_t segmentCount = static_cast<uint32_t>(
-      ceilf(distanceMm / ARM_SPATIAL_PATH_SAMPLE_MM));
-
   uint32_t targetXSteps = 0;
   uint32_t targetYSteps = 0;
   int32_t targetZSteps = 0;
   float targetYawDegrees = 0.0f;
   PlanarPose targetPose;
-  for (uint32_t segment = 1; segment <= segmentCount; ++segment) {
-    const float fraction = static_cast<float>(segment) / segmentCount;
-    if (!calculateSpatialTargetSteps(
-            currentXmm + deltaX * fraction,
-            currentYmm + deltaY * fraction,
-            currentPose.heightMm + deltaZ * fraction,
-            targetXSteps, targetYSteps, targetZSteps, targetYawDegrees,
-            targetPose)) {
-      Serial.println("Tu choi 3D: duong di cat ngoai vung an toan.");
-      return;
-    }
+  if (!calculateSpatialTargetSteps(worldXmm, worldYmm, worldZmm,
+                                   targetXSteps, targetYSteps,
+                                   targetZSteps, targetYawDegrees,
+                                   targetPose)) {
+    return;
   }
 
+  const float deltaX = worldXmm - currentXmm;
+  const float deltaY = worldYmm - currentYmm;
+  const float deltaZ = worldZmm - currentPose.heightMm;
+  const float distanceMm =
+      sqrtf(deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ);
+  if (!isfinite(distanceMm)) {
+    Serial.println("Tu choi 3D: do dai duong di khong hop le.");
+    return;
+  }
+  const uint32_t segmentCount = static_cast<uint32_t>(
+      ceilf(distanceMm / ARM_SPATIAL_PATH_SAMPLE_MM));
   if (segmentCount == 0) {
     Serial.println("3D da o tai muc tieu.");
     return;
   }
 
-  Serial.printf("3D muc tieu X=%.1f Y=%.1f Z=%.1f mm; yaw=%.1f do.\n",
-                worldXmm, worldYmm, worldZmm, targetYawDegrees);
-  Serial.println("Nhan Q de dung.");
-
+  bool directPathSafe = true;
+  uint32_t previousXSteps = xPositionFromHomeSteps;
+  uint32_t previousYSteps = yPositionFromHomeSteps;
+  int32_t previousZSteps = zPositionSteps;
+  uint32_t sampleXSteps = 0;
+  uint32_t sampleYSteps = 0;
+  int32_t sampleZSteps = 0;
+  float sampleYawDegrees = 0.0f;
+  PlanarPose samplePose;
   for (uint32_t segment = 1; segment <= segmentCount; ++segment) {
     const float fraction = static_cast<float>(segment) / segmentCount;
-    if (!calculateSpatialTargetSteps(
+    if (!calculateSpatialTargetStepsQuiet(
             currentXmm + deltaX * fraction,
             currentYmm + deltaY * fraction,
             currentPose.heightMm + deltaZ * fraction,
-            targetXSteps, targetYSteps, targetZSteps, targetYawDegrees,
-            targetPose) ||
+            sampleXSteps, sampleYSteps, sampleZSteps, sampleYawDegrees,
+            samplePose) ||
+        !isSpatialJointMoveSafe(previousXSteps, previousYSteps,
+                                previousZSteps, sampleXSteps, sampleYSteps,
+                                sampleZSteps)) {
+      directPathSafe = false;
+      break;
+    }
+    previousXSteps = sampleXSteps;
+    previousYSteps = sampleYSteps;
+    previousZSteps = sampleZSteps;
+  }
+
+  uint16_t routeLength = 0;
+  const int32_t fixedYawSteps = zPositionSteps;
+  if (!directPathSafe &&
+      !findSafePlanarPath(xPositionFromHomeSteps, yPositionFromHomeSteps,
+                          currentPose, targetXSteps, targetYSteps,
+                          targetPose, routeLength)) {
+    Serial.println("Tu choi 3D: khong tim thay duong vong an toan R/H.");
+    return;
+  }
+
+  if (!directPathSafe) {
+    previousXSteps = xPositionFromHomeSteps;
+    previousYSteps = yPositionFromHomeSteps;
+    previousZSteps = fixedYawSteps;
+    for (uint16_t i = 0; i < routeLength; ++i) {
+      const uint16_t cellIndex = planarPathRoute[i];
+      if (!isSpatialJointMoveSafe(
+              previousXSteps, previousYSteps, previousZSteps,
+              planarPathXSteps[cellIndex], planarPathYSteps[cellIndex],
+              fixedYawSteps)) {
+        Serial.println("Tu choi 3D: waypoint R/H khong an toan khi giu yaw.");
+        return;
+      }
+      previousXSteps = planarPathXSteps[cellIndex];
+      previousYSteps = planarPathYSteps[cellIndex];
+    }
+    if (!isSpatialJointMoveSafe(previousXSteps, previousYSteps,
+                                previousZSteps, targetXSteps, targetYSteps,
+                                fixedYawSteps) ||
+        !isSpatialJointMoveSafe(targetXSteps, targetYSteps, fixedYawSteps,
+                                targetXSteps, targetYSteps, targetZSteps)) {
+      Serial.println("Tu choi 3D: doan cuoi cua duong vong khong an toan.");
+      return;
+    }
+  }
+
+  Serial.printf("3D muc tieu X=%.1f Y=%.1f Z=%.1f mm; yaw=%.1f do.\n",
+                worldXmm, worldYmm, worldZmm, targetYawDegrees);
+  if (directPathSafe) {
+    Serial.println("Duong XYZ truc tiep da qua kiem tra an toan.");
+  } else {
+    Serial.printf("Duong XYZ truc tiep khong an toan; tim duoc %u waypoint R/H.\n",
+                  static_cast<unsigned>(routeLength));
+    for (uint16_t i = 0; i < routeLength && i < 24; ++i) {
+      const uint16_t cellIndex = planarPathRoute[i];
+      PlanarPose waypointPose;
+      if (calculatePlanarForward(planarPathXSteps[cellIndex],
+                                 planarPathYSteps[cellIndex],
+                                 waypointPose)) {
+        Serial.printf("  W%u X=%.1f Y=%.1f Z=%.1f mm; yaw=%.1f do\n",
+                      static_cast<unsigned>(i + 1),
+                      waypointPose.reachMm * cosf(currentYawRadians),
+                      waypointPose.reachMm * sinf(currentYawRadians),
+                      waypointPose.heightMm, currentYawDegrees);
+      }
+    }
+    if (routeLength > 24) {
+      Serial.printf("  ... con %u waypoint khac\n",
+                    static_cast<unsigned>(routeLength - 24));
+    }
+    Serial.printf("  Quay yaw tai dich den %.1f do.\n", targetYawDegrees);
+  }
+  Serial.println("Nhan Q de dung.");
+
+  if (directPathSafe) {
+    for (uint32_t segment = 1; segment <= segmentCount; ++segment) {
+      const float fraction = static_cast<float>(segment) / segmentCount;
+      if (!calculateSpatialTargetStepsQuiet(
+              currentXmm + deltaX * fraction,
+              currentYmm + deltaY * fraction,
+              currentPose.heightMm + deltaZ * fraction,
+              sampleXSteps, sampleYSteps, sampleZSteps, sampleYawDegrees,
+              samplePose) ||
+          !moveSpatialJointsTo(sampleXSteps, sampleYSteps, sampleZSteps)) {
+        return;
+      }
+    }
+  } else {
+    for (uint16_t i = 0; i < routeLength; ++i) {
+      const uint16_t cellIndex = planarPathRoute[i];
+      if (!moveSpatialJointsTo(planarPathXSteps[cellIndex],
+                               planarPathYSteps[cellIndex],
+                               fixedYawSteps)) {
+        return;
+      }
+    }
+    if (!moveSpatialJointsTo(targetXSteps, targetYSteps, fixedYawSteps) ||
         !moveSpatialJointsTo(targetXSteps, targetYSteps, targetZSteps)) {
       return;
     }
@@ -1395,6 +1914,18 @@ void moveToPlanarCartesian(float reachMm, float heightMm) {
     return;
   }
 
+  const bool directPathSafe = isPlanarJointMoveSafe(
+      xPositionFromHomeSteps, yPositionFromHomeSteps,
+      targetXSteps, targetYSteps);
+  uint16_t routeLength = 0;
+  if (!directPathSafe &&
+      !findSafePlanarPath(xPositionFromHomeSteps, yPositionFromHomeSteps,
+                          currentPose, targetXSteps, targetYSteps,
+                          targetPose, routeLength)) {
+    Serial.println("Tu choi: khong tim thay duong 2D an toan o do phan giai 5 mm.");
+    return;
+  }
+
   Serial.printf("Cartesian muc tieu R=%.1f mm H=%.1f mm; "
                 "X=%.2f deg Y=%.2f deg; xung tu home X=%lu Y=%lu.\n",
                 reachMm, heightMm,
@@ -1402,10 +1933,46 @@ void moveToPlanarCartesian(float reachMm, float heightMm) {
                 targetPose.yLinkAngleRad * 180.0f / PI,
                 static_cast<unsigned long>(targetXSteps),
                 static_cast<unsigned long>(targetYSteps));
+  if (!directPathSafe) {
+    Serial.printf("Duong truc tiep khong an toan; tim duoc %u waypoint 2D.\n",
+                  static_cast<unsigned>(routeLength));
+    const uint16_t displayedWaypoints = min<uint16_t>(routeLength, 24);
+    for (uint16_t i = 0; i < displayedWaypoints; ++i) {
+      const uint16_t cellIndex = planarPathRoute[i];
+      PlanarPose waypointPose;
+      if (calculatePlanarForward(planarPathXSteps[cellIndex],
+                                 planarPathYSteps[cellIndex],
+                                 waypointPose)) {
+        Serial.printf("  W%u R=%.1f H=%.1f mm\n",
+                      static_cast<unsigned>(i + 1),
+                      waypointPose.reachMm, waypointPose.heightMm);
+      }
+    }
+    if (routeLength > displayedWaypoints) {
+      Serial.printf("  ... con %u waypoint khac\n",
+                    static_cast<unsigned>(routeLength - displayedWaypoints));
+    }
+    Serial.printf("  Dich R=%.1f H=%.1f mm\n", reachMm, heightMm);
+  } else {
+    Serial.println("Duong truc tiep da qua kiem tra an toan.");
+  }
   Serial.println("Nhan Q de dung.");
 
-  if (!movePlanarJointsTo(targetXSteps, targetYSteps)) {
-    return;
+  if (directPathSafe) {
+    if (!movePlanarJointsTo(targetXSteps, targetYSteps)) {
+      return;
+    }
+  } else {
+    for (uint16_t i = 0; i < routeLength; ++i) {
+      const uint16_t cellIndex = planarPathRoute[i];
+      if (!movePlanarJointsTo(planarPathXSteps[cellIndex],
+                              planarPathYSteps[cellIndex])) {
+        return;
+      }
+    }
+    if (!movePlanarJointsTo(targetXSteps, targetYSteps)) {
+      return;
+    }
   }
 
   PlanarPose finalPose;
